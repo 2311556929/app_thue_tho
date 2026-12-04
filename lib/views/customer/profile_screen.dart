@@ -1,16 +1,25 @@
 // lib/views/customer/profile_screen.dart
+import 'dart:async';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
+import 'package:appthuetho/widgets/fit_text.dart';
 import 'package:provider/provider.dart';
 import '../../controllers/auth_controller.dart';
 import '../provider/provider_main_screen.dart';
 import 'CustomerOrderHistoryScreen.dart';
 import 'SupportScreen.dart';
+import 'customer_wallet_screen.dart';
 import 'member_ship_screen.dart';
 import 'personal_info_screen.dart';
 import 'voucher_screen.dart';
 import 'notification_screen.dart';
+import 'assets/home_assets_screen.dart';
+import 'chat_screen_realtime.dart';
+import 'subscription_plans_screen.dart';
+import '../../utils/image_upload_helper.dart';
+import '../../services/contact_service.dart';
 
 class ProfileScreen extends StatefulWidget {
   const ProfileScreen({super.key});
@@ -27,6 +36,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
   String _memberLevel = 'Bạc';
   String _name = '';
   String _phone = '';
+  String _legacyPhone = ''; // số cũ trong users (tài khoản chưa chuyển dữ liệu Phase 6B)
+  String _contactPhone = ''; // user_private/{uid} — chỉ chủ tài khoản đọc được
+  StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _profileSub;
+  StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _contactSub;
+  StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _unreadSub;
   String _avatar = '';
   String _email = '';
   bool _loading = true;
@@ -35,13 +49,38 @@ class _ProfileScreenState extends State<ProfileScreen> {
   void initState() {
     super.initState();
     _listenProfile();
+    _listenPhone();
     _listenUnread();
+  }
+
+  @override
+  void dispose() {
+    _profileSub?.cancel();
+    _contactSub?.cancel();
+    _unreadSub?.cancel();
+    super.dispose();
+  }
+
+  void _listenPhone() {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null) return;
+    _contactSub = FirebaseFirestore.instance
+        .collection(ContactService.collection)
+        .doc(uid)
+        .snapshots()
+        .listen((doc) {
+      if (!mounted) return;
+      setState(() {
+        _contactPhone = (doc.data()?['phone'] ?? '').toString();
+        _phone = _contactPhone.isNotEmpty ? _contactPhone : _legacyPhone;
+      });
+    });
   }
 
   void _listenProfile() {
     final uid = FirebaseAuth.instance.currentUser?.uid;
     if (uid == null) return;
-    FirebaseFirestore.instance
+    _profileSub = FirebaseFirestore.instance
         .collection('users')
         .doc(uid)
         .snapshots()
@@ -51,7 +90,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
       final pts = (d['points'] ?? 0) as int;
       setState(() {
         _name = d['name'] ?? 'Khách hàng';
-        _phone = d['phone'] ?? '';
+        _legacyPhone = (d['phone'] ?? '').toString();
+        _phone = _contactPhone.isNotEmpty ? _contactPhone : _legacyPhone;
         _avatar = d['avatar'] ?? '';
         _email = d['email'] ?? '';
         _completedOrders = d['completedOrders'] ?? 0;
@@ -66,7 +106,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
   void _listenUnread() {
     final uid = FirebaseAuth.instance.currentUser?.uid;
     if (uid == null) return;
-    FirebaseFirestore.instance
+    _unreadSub = FirebaseFirestore.instance
         .collection('notifications')
         .doc(uid)
         .collection('items')
@@ -108,6 +148,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
     return await showDialog<bool>(
       context: context,
       builder: (_) => AlertDialog(
+        scrollable: true, // nội dung dài vẫn cuộn được trên màn hình thấp
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
         title: Text(title, style: const TextStyle(fontWeight: FontWeight.bold)),
         content: Text(content),
@@ -201,7 +242,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   child: Column(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      const SizedBox(height: 20),
+                      const SizedBox(height: 8),
                       // Avatar
                       Stack(
                         children: [
@@ -220,7 +261,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                               radius: 48,
                               backgroundColor: Colors.grey[200],
                               backgroundImage: _avatar.isNotEmpty
-                                  ? NetworkImage(_avatar)
+                                  ? smartImageProvider(_avatar)
                                   : const NetworkImage(
                                   'https://i.pravatar.cc/150'),
                             ),
@@ -244,20 +285,31 @@ class _ProfileScreenState extends State<ProfileScreen> {
                         ],
                       ),
                       const SizedBox(height: 12),
-                      Text(_name,
-                          style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 22,
-                              fontWeight: FontWeight.w800)),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 24),
+                        child: Text(_name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 22,
+                                fontWeight: FontWeight.w800)),
+                      ),
                       const SizedBox(height: 4),
-                      Text(
-                        _phone.isNotEmpty ? _phone : _email,
-                        style: const TextStyle(
-                            color: Colors.white70, fontSize: 13),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 24),
+                        child: Text(
+                          _phone.isNotEmpty ? _phone : _email,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                              color: Colors.white70, fontSize: 13),
+                        ),
                       ),
                       const SizedBox(height: 10),
                       // Level badge
                       Container(
+                        margin: const EdgeInsets.symmetric(horizontal: 24),
                         padding: const EdgeInsets.symmetric(
                             horizontal: 14, vertical: 6),
                         decoration: BoxDecoration(
@@ -272,12 +324,16 @@ class _ProfileScreenState extends State<ProfileScreen> {
                             Icon(cfg['icon'] as IconData,
                                 color: levelColor, size: 14),
                             const SizedBox(width: 5),
-                            Text(
-                              'Thành viên $_memberLevel • $_points điểm',
-                              style: TextStyle(
-                                  color: levelColor,
-                                  fontWeight: FontWeight.w700,
-                                  fontSize: 12),
+                            Flexible(
+                              child: Text(
+                                'Thành viên $_memberLevel • $_points điểm',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                    color: levelColor,
+                                    fontWeight: FontWeight.w700,
+                                    fontSize: 12),
+                              ),
                             ),
                           ],
                         ),
@@ -354,7 +410,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
               child: Icon(icon, color: color, size: 24),
             ),
             const SizedBox(height: 8),
-            Text(val,
+            FitText(val,
                 style: TextStyle(
                     fontSize: 22,
                     fontWeight: FontWeight.w800,
@@ -396,11 +452,14 @@ class _ProfileScreenState extends State<ProfileScreen> {
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Text('Tiến độ lên hạng tiếp theo',
-                    style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                        color: Colors.grey[700])),
+                Expanded(
+                  child: Text('Tiến độ lên hạng tiếp theo',
+                      style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: Colors.grey[700])),
+                ),
+                const SizedBox(width: 8),
                 Text(
                   remaining > 0
                       ? 'Còn $remaining điểm'
@@ -461,6 +520,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   Navigator.push(context,
                       MaterialPageRoute(builder: (_) => const PersonalInfoScreen()));
                 }),
+            _MenuItem(Icons.account_balance_wallet_rounded, 'Ví tiền',
+                'Số dư, nạp tiền, lịch sử giao dịch', const Color(0xFF00B894), () {
+                  Navigator.push(context,
+                      MaterialPageRoute(builder: (_) => const CustomerWalletScreen()));
+                }),
             _MenuItem(Icons.local_offer_rounded, 'Voucher & Ưu đãi',
                 'Mã giảm giá và khuyến mãi', Colors.orange, () {
                   Navigator.push(context,
@@ -471,6 +535,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 Colors.purple, () {
                   Navigator.push(context,
                       MaterialPageRoute(builder: (_) => const MembershipScreen()));
+                }),
+            _MenuItem(Icons.event_repeat_rounded, 'Gói thuê bao bảo trì',
+                'Bảo trì định kỳ, thanh toán qua ví', Colors.teal, () {
+                  Navigator.push(context,
+                      MaterialPageRoute(builder: (_) => const SubscriptionPlansScreen()));
                 }),
           ]),
           const SizedBox(height: 16),
@@ -489,6 +558,16 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       context,
                       MaterialPageRoute(
                           builder: (_) => const CustomerOrderHistoryScreen()));
+                }),
+            _MenuItem(Icons.kitchen_rounded, 'Tủ đồ thiết bị gia đình',
+                'Thiết bị đã lưu, lịch bảo trì', Colors.indigo, () {
+                  Navigator.push(context,
+                      MaterialPageRoute(builder: (_) => const HomeAssetsScreen()));
+                }),
+            _MenuItem(Icons.chat_bubble_outline_rounded, 'Tin nhắn',
+                'Trò chuyện với thợ', Colors.cyan, () {
+                  Navigator.push(context,
+                      MaterialPageRoute(builder: (_) => const ChatScreenRealtime()));
                 }),
             _MenuItem(Icons.notifications_outlined, 'Thông báo',
                 _unreadNotif > 0 ? '$_unreadNotif chưa đọc' : 'Không có thông báo mới',
@@ -586,6 +665,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
                               ? Colors.red
                               : const Color(0xFF1A1A2E))),
                   Text(item.subtitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                           fontSize: 12, color: Colors.grey[500])),
                 ],

@@ -6,32 +6,19 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 
-// ── Background handler (top-level, không được đặt trong class) ──
-@pragma('vm:entry-point')
-Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
-  try {
-    final uid = message.data['targetUserId'] as String?;
-    if (uid == null || uid.isEmpty) return;
-    await FirebaseFirestore.instance
-        .collection('notifications')
-        .doc(uid)
-        .collection('items')
-        .add({
-      'title': message.notification?.title ?? '',
-      'message': message.notification?.body ?? '',
-      'type': message.data['type'] ?? 'system',
-      'jobId': message.data['jobId'] ?? '',
-      'isRead': false,
-      'createdAt': FieldValue.serverTimestamp(),
-    });
-  } catch (_) {}
-}
+// Thông báo do BACKEND tạo (notifyService.js): server luôn ghi notifications/{uid}/items TRƯỚC rồi mới
+// bắn FCM. Vì vậy app chỉ HIỂN THỊ và ĐIỀU HƯỚNG, không ghi lại vào Firestore (tránh thông báo trùng).
+// Khi app chạy nền/tắt, hệ điều hành tự hiện push (payload có `notification`), không cần background handler.
+
+/// Navigator gốc của app — để mở màn hình từ thông báo mà không cần BuildContext.
+final GlobalKey<NavigatorState> appNavigatorKey = GlobalKey<NavigatorState>();
 
 // ─────────────────────────────────────────────────────────────
 class NotificationService {
   static final _fcm = FirebaseMessaging.instance;
   static final _local = FlutterLocalNotificationsPlugin();
   static bool _initialized = false;
+  static Map<String, dynamic>? _pendingTap;
 
   static Future<void> init() async {
     if (_initialized) return;
@@ -53,16 +40,14 @@ class NotificationService {
         body: msg.notification?.body ?? '',
         payload: jsonEncode(msg.data),
       );
-      // Lưu vào Firestore để hiện trong tab Thông báo
-      await _saveToFirestore(msg);
     });
 
     // 4. Tap vào notification khi app BACKGROUND → foreground
-    FirebaseMessaging.onMessageOpenedApp.listen(_handleTap);
+    FirebaseMessaging.onMessageOpenedApp.listen((msg) => _openFromData(msg.data));
 
-    // 5. Tap khi app bị TẮT hoàn toàn
+    // 5. Tap khi app bị TẮT hoàn toàn: chờ màn hình chính sẵn sàng (xem handlePendingTap)
     final initial = await _fcm.getInitialMessage();
-    if (initial != null) _handleTap(initial);
+    if (initial != null) _pendingTap = Map<String, dynamic>.from(initial.data);
 
     // 6. Đăng ký FCM token ngay nếu đã login
     await _refreshToken();
@@ -103,28 +88,27 @@ class NotificationService {
     );
   }
 
-  static Future<void> _saveToFirestore(RemoteMessage msg) async {
-    try {
-      final uid = msg.data['targetUserId'] as String? ??
-          FirebaseAuth.instance.currentUser?.uid;
-      if (uid == null || uid.isEmpty) return;
-      await _writeNotif(
-        uid: uid,
-        title: msg.notification?.title ?? '',
-        body: msg.notification?.body ?? '',
-        type: msg.data['type'] ?? 'system',
-        jobId: msg.data['jobId'] ?? '',
-      );
-    } catch (e) {
-      print('⚠️ saveToFirestore: $e');
-    }
+  /// Gọi từ màn hình chính (khách/thợ) sau khung hình đầu: mở thông báo đã bấm lúc app còn tắt.
+  /// Không mở ngay trong init() vì SplashScreen sẽ thay thế (pushReplacement) màn hình vừa mở.
+  static void handlePendingTap() {
+    final data = _pendingTap;
+    _pendingTap = null;
+    if (data != null) _openFromData(data);
   }
 
-  static void _handleTap(RemoteMessage msg) {
-    final type = msg.data['type'];
-    final jobId = msg.data['jobId'];
-    print('📬 Notification tapped type=$type jobId=$jobId');
-    // Điều hướng xử lý ở navigatorKey nếu cần
+  /// Thông báo gắn với đơn → mở màn theo dõi đơn (thợ hay khách tùy vai trò của tài khoản).
+  static Future<void> _openFromData(Map<String, dynamic> data) async {
+    final jobId = (data['jobId'] ?? '').toString();
+    final nav = appNavigatorKey.currentState;
+    if (jobId.isEmpty || nav == null) return;
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null) return;
+    var isProvider = false;
+    try {
+      final user = await FirebaseFirestore.instance.collection('users').doc(uid).get();
+      isProvider = const ['provider', 'tho', 'technician'].contains(user.data()?['role']);
+    } catch (_) {}
+    nav.pushNamed('/order-tracking', arguments: {'jobId': jobId, 'isProvider': isProvider});
   }
 
   static Future<void> _setupLocalNotifications() async {
@@ -134,10 +118,17 @@ class NotificationService {
       requestBadgePermission: true,
       requestSoundPermission: true,
     );
-    await _local.initialize(const InitializationSettings(
-      android: android,
-      iOS: ios,
-    ));
+    await _local.initialize(
+      const InitializationSettings(android: android, iOS: ios),
+      // Bấm popup hiện lúc app đang mở: payload là msg.data (JSON).
+      onDidReceiveNotificationResponse: (resp) {
+        final payload = resp.payload;
+        if (payload == null || payload.isEmpty) return;
+        try {
+          _openFromData(Map<String, dynamic>.from(jsonDecode(payload) as Map));
+        } catch (_) {}
+      },
+    );
 
     // Android 8+ cần channel
     await _local
@@ -178,46 +169,5 @@ class NotificationService {
       ),
       payload: payload,
     );
-  }
-
-  // ── PUBLIC: Ghi thẳng vào Firestore + hiện local popup ───
-  /// Dùng khi không cần FCM push (app đang chạy, hoặc không có server key)
-  static Future<void> saveAndShow({
-    required String userId,
-    required String title,
-    required String body,
-    required String type,
-    String jobId = '',
-  }) async {
-    if (userId.isEmpty) return;
-    // Lưu Firestore (realtime stream sẽ hiện lên tab Thông báo ngay)
-    await _writeNotif(
-        uid: userId, title: title, body: body, type: type, jobId: jobId);
-    // Hiện popup local nếu đây là thiết bị của user đang login
-    final currentUid = FirebaseAuth.instance.currentUser?.uid;
-    if (currentUid == userId) {
-      await _showLocal(title: title, body: body);
-    }
-  }
-
-  static Future<void> _writeNotif({
-    required String uid,
-    required String title,
-    required String body,
-    required String type,
-    required String jobId,
-  }) async {
-    await FirebaseFirestore.instance
-        .collection('notifications')
-        .doc(uid)
-        .collection('items')
-        .add({
-      'title': title,
-      'message': body,
-      'type': type,
-      'jobId': jobId,
-      'isRead': false,
-      'createdAt': FieldValue.serverTimestamp(),
-    });
   }
 }

@@ -1,95 +1,88 @@
-
-import 'dart:async';
-import 'dart:io';
+// lib/services/ai_service_updated.dart
+// ============================================================
+// AiService — mọi lệnh gọi AI đi qua backend (/api/vision/*).
+// App KHÔNG còn giữ API key Gemini. Khi mạng lỗi hoặc backend không khả
+// dụng, chat của khách hàng rơi về tra cứu CSV cục bộ (fallback offline).
+// ============================================================
 import 'dart:convert';
+import 'dart:io';
+
+import 'package:firebase_auth/firebase_auth.dart';
+
 import 'package:appthuetho/data/csv_knowledge_base.dart';
-import 'package:google_generative_ai/google_generative_ai.dart';
-import 'rag_service.dart';
+import 'package:appthuetho/services/api_service.dart';
 
 class AiService {
-  // ✅ Key đúng từ api_keys.dart của bạn (bắt đầu AIzaSy...)
-  // Thay bằng key từ: https://makersuite.google.com/app/apikey
-  static const String _apiKey = 'AIzaSyBAex6vDOwRf8mvJYTVwwhnx5rmEWxz-F8';
+  final ApiService _api = ApiService();
+  final FirebaseAuth _auth = FirebaseAuth.instance;
 
-  /// Hàm chính: Chat với Thợ AI - có RAG từ CSV
+  static final AiService _instance = AiService._();
+  AiService._();
+
+  Future<Map<String, String>> _headers() async {
+    final idToken = await _auth.currentUser?.getIdToken();
+    return {
+      'Content-Type': 'application/json',
+      if (idToken != null) 'Authorization': 'Bearer $idToken',
+    };
+  }
+
+  static Future<String> _encodeImage(File imageFile) async {
+    final bytes = await imageFile.readAsBytes();
+    return base64Encode(bytes);
+  }
+
+  /// Chat của KHÁCH với Thợ AI (có ảnh hoặc chỉ mô tả).
   static Future<String> chatWithAI(String message, File? imageFile) async {
     try {
-      // BƯỚC 1: Lấy RAG context từ CSV (không cần internet)
-      final ragContext = await RagService.getContext(message);
+      final body = <String, dynamic>{'scope': 'customer', 'message': message};
+      if (imageFile != null) body['imageBase64'] = await _encodeImage(imageFile);
 
-      // BƯỚC 2: Build system prompt có context giá
-      final systemPrompt = _buildSystemPrompt(ragContext);
+      final result = await _instance._api
+          .postWithHeaders('vision/assistant', body, headers: await _instance._headers())
+          .timeout(const Duration(seconds: 25));
+      final text = (result['text'] as String? ?? '').trim();
 
-      // BƯỚC 3: Gọi Gemini API
-      final model = GenerativeModel(
-        model: 'gemini-1.5-flash-latest',
-        apiKey: _apiKey,
-        generationConfig: GenerationConfig(
-          temperature: 0.7,
-          maxOutputTokens: 500,
-        ),
-      );
-
-      final parts = <Part>[];
-
-      // Đính kèm ảnh nếu có
-      if (imageFile != null) {
-        final bytes = await imageFile.readAsBytes();
-        parts.add(DataPart('image/jpeg', bytes));
-      }
-
-      final userText = (message.isEmpty && imageFile != null)
-          ? 'Phân tích hình ảnh thiết bị này: chẩn đoán lỗi, mức độ nguy hiểm, cách xử lý tạm thời và ước tính chi phí'
-          : message;
-
-      parts.add(TextPart('$systemPrompt\n\nKhách hàng hỏi: $userText'));
-
-      final response = await model.generateContent(
-        [Content.multi(parts)],
-      ).timeout(const Duration(seconds: 15));
-
-      final text = response.text?.trim() ?? '';
-      if (text.isEmpty) return _fallbackFromCsv(message);
-
+      if (text.length < 25) return _fallbackFromCsv(message);
       return text;
-
-    } on TimeoutException {
-      // Timeout → dùng CSV để trả lời
-      return _fallbackFromCsv(message);
-    } catch (e) {
-      print('Lỗi Gemini: $e');
-      // Lỗi bất kỳ → dùng CSV để trả lời, không nói "mạng chập chờn"
+    } catch (_) {
       return _fallbackFromCsv(message);
     }
   }
 
-  /// Build system prompt chuẩn có RAG context
-  static String _buildSystemPrompt(String ragContext) {
-    return '''
-BẠN LÀ CHUYÊN GIA SỬA CHỮA ĐỒ GIA DỤNG VỚI 20 NĂM KINH NGHIỆM.
-Tên: Thợ AI | Phong cách: Thân thiện, chuyên nghiệp
-
-${ragContext.isNotEmpty ? ragContext : ''}
-
-NHIỆM VỤ:
-1. Nếu có ẢNH: Phân tích chi tiết, chẩn đoán 2-3 nguyên nhân, so khớp với bảng giá
-2. Nếu có MÔ TẢ: Chẩn đoán, hướng dẫn xử lý tạm thời an toàn
-3. VỀ GIÁ: Phải dùng khoảng giá từ BẢNG GIÁ trên, không tự bịa
-4. AN TOÀN: Lỗi điện/gas → bắt buộc cảnh báo nguy hiểm trước
-
-ĐỊNH DẠNG TRẢ LỜI:
-- 3-6 câu ngắn gọn, tiếng Việt thân thiện
-- Dùng emoji: 🔧⚡💧❄️✅⚠️
-- Luôn kết thúc: "💰 Chi phí dự kiến: [khoảng giá]"
-
-TUYỆT ĐỐI KHÔNG:
-- Nói không biết / không thể trả lời
-- Bịa giá ngoài bảng giá
-- Bỏ qua cảnh báo an toàn
-''';
+  /// Trợ lý hỗ trợ dành cho THỢ. Ném lỗi thật để màn hình hiển thị nguyên nhân.
+  static Future<String> askProviderSupport(String message) async {
+    final result = await _instance._api
+        .postWithHeaders(
+          'vision/assistant',
+          {'scope': 'provider', 'message': message},
+          headers: await _instance._headers(),
+        )
+        .timeout(const Duration(seconds: 25));
+    final text = (result['text'] as String? ?? '').trim();
+    if (text.isEmpty) throw Exception('Trợ lý không trả về nội dung');
+    return text;
   }
 
-  /// Fallback thông minh từ CSV khi Gemini lỗi
+  /// Gợi ý 3 chẩn đoán ngắn từ ảnh thiết bị.
+  static Future<List<String>> analyzeAppliance(File imageFile) async {
+    try {
+      final result = await _instance._api
+          .postWithHeaders(
+            'vision/appliance-diagnosis',
+            {'imageBase64': await _encodeImage(imageFile)},
+            headers: await _instance._headers(),
+          )
+          .timeout(const Duration(seconds: 25));
+      final list = (result['suggestions'] as List?) ?? const [];
+      if (list.isEmpty) throw Exception('empty');
+      return list.map((e) => e.toString()).toList();
+    } catch (_) {
+      return ['Kiểm tra nguồn điện', 'Kiểm tra dây kết nối', 'Gọi thợ kiểm tra'];
+    }
+  }
+
+  /// Fallback offline: tra cứu CSV cục bộ khi không gọi được backend.
   static Future<String> _fallbackFromCsv(String message) async {
     final results = await CsvKnowledgeBase.search(message);
 
@@ -113,7 +106,6 @@ TUYỆT ĐỐI KHÔNG:
 Gửi thêm ảnh thiết bị để tôi tư vấn chính xác hơn nhé! 📸''';
     }
 
-    // Không match gì cả
     return '''🔧 Tôi cần thêm thông tin để tư vấn chính xác!
 
 Bạn cho tôi biết:
@@ -122,33 +114,5 @@ Bạn cho tôi biết:
 • Sự cố xảy ra từ khi nào?
 
 Hoặc gửi ảnh thiết bị cho tôi phân tích nhé! 📸 😊''';
-  }
-
-  /// Phân tích ảnh - trả về 3 chẩn đoán ngắn
-  static Future<List<String>> analyzeAppliance(File imageFile) async {
-    try {
-      final model = GenerativeModel(model: 'gemini-1.5-flash-latest', apiKey: _apiKey);
-
-      final prompt = TextPart(
-        'Phân tích ảnh thiết bị gia dụng này. '
-            'Đưa ra ĐÚNG 3 chẩn đoán ngắn (dưới 8 chữ tiếng Việt mỗi cái). '
-            'CỤ THỂ tên lỗi/linh kiện, KHÔNG chung chung. '
-            'Trả về JSON array thuần túy:\n'
-            '["chẩn đoán 1", "chẩn đoán 2", "chẩn đoán 3"]',
-      );
-
-      final bytes = await imageFile.readAsBytes();
-      final response = await model.generateContent([
-        Content.multi([prompt, DataPart('image/jpeg', bytes)]),
-      ]).timeout(const Duration(seconds: 15));
-
-      String text = response.text ?? '[]';
-      text = text.replaceAll('```json', '').replaceAll('```', '').trim();
-
-      final decoded = jsonDecode(text) as List;
-      return decoded.map((e) => e.toString()).toList();
-    } catch (e) {
-      return ['Kiểm tra nguồn điện', 'Kiểm tra dây kết nối', 'Gọi thợ kiểm tra'];
-    }
   }
 }

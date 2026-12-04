@@ -1,7 +1,7 @@
-import 'package:appthuetho/api_keys.dart';
 import 'package:flutter/material.dart';
-import 'package:google_generative_ai/google_generative_ai.dart';
 import 'dart:math' as math;
+
+import 'package:appthuetho/services/ai_service_updated.dart';
 
 class ChatbotSupportScreen extends StatefulWidget {
   const ChatbotSupportScreen({super.key});
@@ -16,36 +16,21 @@ class _ChatbotSupportScreenState extends State<ChatbotSupportScreen> with Ticker
 
   final List<Map<String, dynamic>> _messages = [];
   bool _isTyping = false;
-  late GenerativeModel _model;
 
-  // Gợi ý nhanh cho người dùng
+  // Gợi ý nhanh cho người dùng (đã đổi sang góc nhìn của THỢ)
   final List<String> _quickReplies = [
-    'Làm sao để đặt lịch?',
-    'Chính sách bảo hành',
-    'Hình thức thanh toán',
-    'Phí dịch vụ tính thế nào?'
+    'Phí dịch vụ tính thế nào?',
+    'Làm sao để rút tiền?',
+    'Làm sao để nhận nhiều đơn hơn?',
+    'Vì sao tài khoản tôi bị khóa?',
   ];
 
   @override
   void initState() {
     super.initState();
-    _model = GenerativeModel(
-      model: 'gemini-pro', // hoặc 'gemini-pro'
-      apiKey: ApiKeys.geminiApiKey,
-      generationConfig: GenerationConfig(
-        temperature: 0.7,
-        maxOutputTokens: 500,
-      ),
-      systemInstruction: Content.text(
-        'Bạn là trợ lý hỗ trợ khách hàng chuyên nghiệp, tận tâm cho ứng dụng sửa chữa điện nước AppThuêThợ. '
-            'Hãy trả lời ngắn gọn, thân thiện, lịch sự, tập trung vào các vấn đề: tài khoản, đơn hàng, thanh toán, kỹ thuật. '
-            'Nếu không biết, hãy đề nghị khách hàng tạo yêu cầu hỗ trợ qua mục "Yêu cầu của tôi". Tránh trả lời dài dòng.',
-      ),
-    );
-
     // Lời chào ban đầu
     _messages.add({
-      'text': 'Xin chào! 👋 Tôi là trợ lý AI của AppThuêThợ.\nTôi có thể giúp gì cho bạn hôm nay?',
+      'text': 'Xin chào! 👋 Tôi là trợ lý AI dành cho thợ của AppThuêThợ.\nTôi có thể giúp gì cho bạn hôm nay?',
       'isUser': false,
       'time': DateTime.now(),
     });
@@ -83,9 +68,7 @@ class _ChatbotSupportScreenState extends State<ChatbotSupportScreen> with Ticker
     FocusScope.of(context).unfocus(); // Ẩn bàn phím khi gửi
 
     try {
-      final content = [Content.text(text)];
-      final response = await _model.generateContent(content);
-      String reply = response.text ?? 'Xin lỗi, tôi chưa hiểu rõ ý của bạn. Bạn có thể mô tả chi tiết hơn được không?';
+      final String reply = await AiService.askProviderSupport(text);
 
       if (mounted) {
         setState(() {
@@ -95,10 +78,17 @@ class _ChatbotSupportScreenState extends State<ChatbotSupportScreen> with Ticker
         _scrollToBottom();
       }
     } catch (e) {
+      debugPrint('Lỗi gọi Gemini API (chatbot hỗ trợ): $e');
       if (mounted) {
         setState(() {
+          // ĐÃ SỬA (TẠM THỜI ĐỂ DEBUG): trước đây luôn hiện đúng 1 câu
+          // "Hệ thống đang quá tải..." bất kể lỗi thật là gì (sai API key,
+          // hết quota, model không tồn tại, bị chặn mạng...), nên không
+          // thể biết nguyên nhân thật. Giờ hiện kèm nội dung lỗi gốc để
+          // xác định chính xác rồi mới xử lý dứt điểm.
           _messages.add({
-            'text': 'Hệ thống đang quá tải hoặc lỗi mạng. Vui lòng thử lại sau nhé! 😓',
+            'text': 'Hệ thống đang quá tải hoặc lỗi mạng. Vui lòng thử lại sau nhé! 😓'
+                '\n\n[Chi tiết lỗi - sẽ ẩn sau khi khắc phục xong]:\n${e.toString()}',
             'isUser': false,
             'time': DateTime.now(),
           });

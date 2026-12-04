@@ -3,6 +3,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import '../../services/chat_service.dart';
 import 'chat_detail_screen_realtime.dart';
+import '../../utils/image_upload_helper.dart';
 
 class ChatScreenRealtime extends StatefulWidget {
   const ChatScreenRealtime({super.key});
@@ -195,7 +196,7 @@ class _ChatScreenRealtimeState extends State<ChatScreenRealtime> {
                   children: [
                     CircleAvatar(
                       radius: 28,
-                      backgroundImage: NetworkImage(otherUserAvatar),
+                      backgroundImage: smartImageProvider(otherUserAvatar),
                     ),
                     if (unreadCount > 0)
                       Positioned(
@@ -292,7 +293,6 @@ class _ChatScreenRealtimeState extends State<ChatScreenRealtime> {
                   ],
                 ),
                 onTap: () {
-                  final otherUserPhone = otherUser['phone'] ?? '';
                   Navigator.push(
                     context,
                     MaterialPageRoute(
@@ -301,7 +301,6 @@ class _ChatScreenRealtimeState extends State<ChatScreenRealtime> {
                         otherUserId: otherUserId,
                         otherUserName: otherUserName,
                         otherUserAvatar: otherUserAvatar,
-                        otherUserPhone: otherUserPhone,
                       ),
                     ),
                   );

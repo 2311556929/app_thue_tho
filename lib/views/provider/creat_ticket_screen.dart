@@ -3,6 +3,8 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:image_picker/image_picker.dart';
 import 'dart:io';
+import '../../services/contact_service.dart';
+import '../../utils/image_upload_helper.dart';
 
 class CreateTicketScreen extends StatefulWidget {
   const CreateTicketScreen({super.key});
@@ -255,9 +257,11 @@ class _CreateTicketScreenState extends State<CreateTicketScreen> {
                       children: [
                         Icon(Icons.lightbulb_outline, color: Colors.blue[700]),
                         const SizedBox(width: 8),
-                        const Text(
-                          'Mẹo để được hỗ trợ nhanh',
-                          style: TextStyle(fontWeight: FontWeight.bold),
+                        const Expanded(
+                          child: Text(
+                            'Mẹo để được hỗ trợ nhanh',
+                            style: TextStyle(fontWeight: FontWeight.bold),
+                          ),
                         ),
                       ],
                     ),
@@ -342,7 +346,7 @@ class _CreateTicketScreenState extends State<CreateTicketScreen> {
 
   Future<void> _pickImage() async {
     final picker = ImagePicker();
-    final XFile? image = await picker.pickImage(source: ImageSource.camera);
+    final XFile? image = await picker.pickImage(source: ImageSource.camera, imageQuality: 80, maxWidth: 1600);
     if (image != null) {
       setState(() {
         _selectedImages.add(File(image.path));
@@ -352,7 +356,7 @@ class _CreateTicketScreenState extends State<CreateTicketScreen> {
 
   Future<void> _pickImageFromGallery() async {
     final picker = ImagePicker();
-    final List<XFile> images = await picker.pickMultiImage();
+    final List<XFile> images = await picker.pickMultiImage(imageQuality: 80, maxWidth: 1600);
     if (images.isNotEmpty) {
       setState(() {
         _selectedImages.addAll(images.map((e) => File(e.path)));
@@ -376,12 +380,21 @@ class _CreateTicketScreenState extends State<CreateTicketScreen> {
           .get();
 
       final userData = userDoc.data() ?? {};
+      // [6B] Số của chính mình nằm ở user_private; phiếu hỗ trợ chỉ chủ phiếu và Admin đọc được.
+      final myPhone = await ContactService().getMyPhone();
+      // Ảnh đính kèm: trước đây chọn được nhưng không gửi đi (images luôn rỗng). Tải lên kho ảnh backend
+      // (link có token, không công khai) rồi lưu link vào phiếu để Admin xem.
+      final imageUrls = <String>[];
+      for (final file in _selectedImages) {
+        final uploaded = await ImageUploadHelper.upload(file: file, folder: 'support_tickets', subId: userId);
+        imageUrls.add(uploaded.url);
+      }
 
       // Create ticket
       await FirebaseFirestore.instance.collection('supportTickets').add({
         'userId': userId,
         'userName': userData['name'] ?? 'User',
-        'userPhone': userData['phone'] ?? '',
+        'userPhone': myPhone,
         'userRole': userData['role'] ?? 'customer',
 
         'category': _selectedCategory,
@@ -390,7 +403,7 @@ class _CreateTicketScreenState extends State<CreateTicketScreen> {
         'description': _descriptionController.text.trim(),
 
         'status': 'pending', // pending, in_progress, resolved, closed
-        'images': [], // TODO: Upload to Firebase Storage
+        'images': imageUrls,
 
         'createdAt': FieldValue.serverTimestamp(),
         'updatedAt': FieldValue.serverTimestamp(),

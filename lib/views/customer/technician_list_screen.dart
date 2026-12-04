@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import '../../services/chat_service.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'chat_detail_screen_realtime.dart';
+import '../../utils/image_upload_helper.dart';
 
 class TechnicianListScreen extends StatelessWidget {
   final String jobId; // ✅ Đã thêm biến jobId để nhận ID đơn hàng từ trang trước
@@ -13,6 +14,19 @@ class TechnicianListScreen extends StatelessWidget {
     required this.jobId,
     required this.suggestedTechnicians
   });
+
+  /// Backend (`POST jobs` → `candidates`) trả `distanceKm`, `rating`, `completedJobs`; bản cũ dùng `distance`,
+  /// `serviceTypes`. Trường nào thiếu thì bỏ qua thay vì làm vỡ màn hình.
+  static String _subtitle(Map tech) {
+    final distance = (tech['distanceKm'] ?? tech['distance']) as num?;
+    final rating = tech['rating'] as num?;
+    final services = tech['serviceTypes'];
+    return [
+      if (distance != null) '${distance.toStringAsFixed(1)} km',
+      if (rating != null && rating > 0) '⭐ ${rating.toStringAsFixed(1)}' else 'Thợ mới',
+      if (services is List && services.isNotEmpty) services.join(', '),
+    ].join(' • ');
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -30,12 +44,10 @@ class TechnicianListScreen extends StatelessWidget {
             elevation: 3,
             child: ListTile(
               leading: CircleAvatar(
-                backgroundImage: NetworkImage(tech['avatar'] ?? 'https://i.pravatar.cc/150'),
+                backgroundImage: smartImageProvider(tech['avatar'] ?? 'https://i.pravatar.cc/150'),
               ),
-              title: Text(tech['name'], style: const TextStyle(fontWeight: FontWeight.bold)),
-              subtitle: Text(
-                '${tech['distance'].toStringAsFixed(1)} km • ⭐ ${tech['rating']} • ${tech['serviceTypes'].join(', ')}',
-              ),
+              title: Text('${tech['name'] ?? 'Thợ'}', style: const TextStyle(fontWeight: FontWeight.bold)),
+              subtitle: Text(_subtitle(tech)),
               trailing: ElevatedButton(
                 onPressed: () async {
                   // ✅ TẠO HOẶC MỞ CHAT ROOM

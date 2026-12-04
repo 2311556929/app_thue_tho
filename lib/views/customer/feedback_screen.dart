@@ -2,6 +2,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
+import 'package:appthuetho/widgets/fit_text.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 
@@ -152,6 +153,7 @@ class _SendFeedbackTabState extends State<_SendFeedbackTab> {
     showDialog(
       context: context,
       builder: (_) => AlertDialog(
+        scrollable: true, // nội dung dài vẫn cuộn được trên màn hình thấp
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
         content: Column(
           mainAxisSize: MainAxisSize.min,
@@ -191,7 +193,7 @@ class _SendFeedbackTabState extends State<_SendFeedbackTab> {
                   Navigator.pop(context);
                   widget.onSent();
                 },
-                child: const Text('Xem phản hồi của tôi'),
+                child: const FitText('Xem phản hồi của tôi'),
               ),
             ),
           ],
@@ -291,7 +293,7 @@ class _SendFeedbackTabState extends State<_SendFeedbackTab> {
                       color: Colors.white, strokeWidth: 2),
                 )
                     : const Icon(Icons.send_rounded),
-                label: Text(
+                label: FitText(
                   _loading ? 'Đang gửi...' : 'Gửi phản hồi đến tổng đài',
                   style: const TextStyle(
                       fontSize: 16, fontWeight: FontWeight.w600),
@@ -310,10 +312,12 @@ class _SendFeedbackTabState extends State<_SendFeedbackTab> {
       children: [
         Icon(icon, size: 18, color: const Color(0xFF00AEEF)),
         const SizedBox(width: 6),
-        Text(
-          text,
-          style: const TextStyle(
-              fontSize: 15, fontWeight: FontWeight.w700, color: Color(0xFF1A1A2E)),
+        Expanded(
+          child: Text(
+            text,
+            style: const TextStyle(
+                fontSize: 15, fontWeight: FontWeight.w700, color: Color(0xFF1A1A2E)),
+          ),
         ),
       ],
     );
@@ -555,10 +559,17 @@ class _MyFeedbackTab extends StatelessWidget {
     }
 
     return StreamBuilder<QuerySnapshot>(
+      // ĐÃ SỬA: Query kết hợp .where('userId') + .orderBy('createdAt') đòi
+      // hỏi Composite Index (userId ASC, createdAt DESC) trong Firestore.
+      // Index này chưa được tạo nên màn hình luôn crash ra lỗi
+      // "failed-precondition: query requires an index".
+      //
+      // Giải pháp không cần tạo index: bỏ orderBy() khỏi query Firestore,
+      // chỉ lọc theo userId, rồi sắp xếp ở phía client (số phản hồi của 1
+      // người dùng thường rất nhỏ nên không ảnh hưởng hiệu năng).
       stream: FirebaseFirestore.instance
           .collection('feedback')
           .where('userId', isEqualTo: uid)
-          .orderBy('createdAt', descending: true)
           .snapshots(),
       builder: (ctx, snap) {
         if (snap.connectionState == ConnectionState.waiting) {
@@ -566,7 +577,6 @@ class _MyFeedbackTab extends StatelessWidget {
               child: CircularProgressIndicator(color: Color(0xFF00AEEF)));
         }
         if (snap.hasError) {
-          // Lỗi permission → hướng dẫn
           final err = snap.error.toString();
           if (err.contains('PERMISSION_DENIED') ||
               err.contains('permission')) {
@@ -575,7 +585,18 @@ class _MyFeedbackTab extends StatelessWidget {
           return Center(child: Text('Lỗi: $err'));
         }
 
-        final docs = snap.data?.docs ?? [];
+        final docs = List.of(snap.data?.docs ?? []);
+        // Sắp xếp client-side theo createdAt giảm dần
+        docs.sort((a, b) {
+          final aData = a.data() as Map<String, dynamic>;
+          final bData = b.data() as Map<String, dynamic>;
+          final aTs = aData['createdAt'];
+          final bTs = bData['createdAt'];
+          final aTime = aTs is Timestamp ? aTs.millisecondsSinceEpoch : 0;
+          final bTime = bTs is Timestamp ? bTs.millisecondsSinceEpoch : 0;
+          return bTime.compareTo(aTime);
+        });
+
         if (docs.isEmpty) return _buildEmpty();
 
         return ListView.builder(
@@ -740,20 +761,25 @@ class _FeedbackCard extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(width: 8),
-                Container(
-                  padding:
-                  const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                  decoration: BoxDecoration(
-                    color: Colors.grey[100],
-                    borderRadius: BorderRadius.circular(20),
-                  ),
-                  child: Text(
-                    type,
-                    style: const TextStyle(
-                        fontSize: 10, color: Colors.grey),
+                Flexible(
+                  child: Container(
+                    padding:
+                    const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: Colors.grey[100],
+                      borderRadius: BorderRadius.circular(20),
+                    ),
+                    child: Text(
+                      type,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                          fontSize: 10, color: Colors.grey),
+                    ),
                   ),
                 ),
                 const Spacer(),
+                const SizedBox(width: 6),
                 Text(
                   ts != null ? _fmt(ts.toDate()) : '',
                   style: TextStyle(fontSize: 11, color: Colors.grey[400]),

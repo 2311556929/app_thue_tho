@@ -7,6 +7,7 @@ import 'home_screen.dart';
 import 'orders_screen.dart';
 import 'ai_screen_updated.dart';
 import 'profile_screen.dart';
+import '../../services/notification_service.dart';
 
 class CustomerMainScreen extends StatefulWidget {
   const CustomerMainScreen({super.key});
@@ -31,6 +32,8 @@ class _CustomerMainScreenState extends State<CustomerMainScreen> {
   void initState() {
     super.initState();
     _listenUnread();
+    // Mở đơn từ thông báo đã bấm lúc app còn tắt (sau khi màn chính đã hiện).
+    WidgetsBinding.instance.addPostFrameCallback((_) => NotificationService.handlePendingTap());
   }
 
   void _listenUnread() {

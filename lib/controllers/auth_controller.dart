@@ -3,11 +3,46 @@ import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import '../models/user_model.dart';
+import '../services/contact_service.dart';
 import '../services/notification_service.dart'; // ← THÊM
 
 class AuthController with ChangeNotifier {
   AppUser? currentUser;
   bool isLoading = false;
+
+  AuthController() {
+    _restoreCurrentUser();
+  }
+
+  /// Khôi phục user từ Firestore nếu đã đăng nhập trước đó
+  Future<void> _restoreCurrentUser() async {
+    final firebaseUser = FirebaseAuth.instance.currentUser;
+    if (firebaseUser == null) return;
+    try {
+      final doc = await FirebaseFirestore.instance
+          .collection('users')
+          .doc(firebaseUser.uid)
+          .get();
+      if (doc.exists) {
+        currentUser = await _withPrivatePhone(AppUser.fromJson(doc.data() as Map<String, dynamic>));
+        notifyListeners();
+      }
+    } catch (e) {
+      debugPrint('_restoreCurrentUser error: $e');
+    }
+  }
+
+  /// [6B] Số điện thoại không còn trong users/{uid} (ai đăng nhập cũng đọc được) mà ở user_private/{uid}
+  /// (chỉ chủ tài khoản đọc được) → ghép vào hồ sơ đang đăng nhập để các màn tự điền số vẫn chạy.
+  Future<AppUser> _withPrivatePhone(AppUser user) async {
+    try {
+      final phone = await ContactService().getMyPhone();
+      return phone.isEmpty ? user : user.copyWith(phone: phone);
+    } on FirebaseException catch (e) {
+      debugPrint('Không đọc được số điện thoại: ${e.code}');
+      return user;
+    }
+  }
 
   void setLoading(bool val) {
     isLoading = val;
@@ -31,7 +66,7 @@ class AuthController with ChangeNotifier {
 
       if (userDoc.exists) {
         currentUser =
-            AppUser.fromJson(userDoc.data() as Map<String, dynamic>);
+            await _withPrivatePhone(AppUser.fromJson(userDoc.data() as Map<String, dynamic>));
 
         // ✅ LƯU FCM TOKEN NGAY SAU ĐĂNG NHẬP
         await NotificationService.onUserLoggedIn();
@@ -43,6 +78,13 @@ class AuthController with ChangeNotifier {
           Navigator.pushReplacementNamed(context, '/customer-home');
         } else if (role == 'provider' || role == 'tho') {
           Navigator.pushReplacementNamed(context, '/provider-home');
+
+        }else if (role == 'admin') {
+          // Admin không dùng Flutter app – chuyển về login với thông báo
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Admin vui lòng dùng web dashboard'),
+                backgroundColor: Colors.orange),
+          );
         }
 
         ScaffoldMessenger.of(context).showSnackBar(
@@ -97,7 +139,6 @@ class AuthController with ChangeNotifier {
         'uid': cred.user!.uid,
         'name': name,
         'email': email,
-        'phone': phone,
         'role': role,
         'avatar': '',
         'completedOrders': 0,
@@ -106,6 +147,8 @@ class AuthController with ChangeNotifier {
         'fcmToken': '',
         'createdAt': FieldValue.serverTimestamp(),
       });
+      // [6B] Số điện thoại lưu riêng — chỉ chủ tài khoản, Admin và bên đang có đơn chung (qua server) thấy.
+      await ContactService().saveMyPhone(phone, uid: cred.user!.uid);
 
       // ✅ LƯU FCM TOKEN NGAY SAU ĐĂNG KÝ
       await NotificationService.onUserLoggedIn();
@@ -125,6 +168,13 @@ class AuthController with ChangeNotifier {
       if (!context.mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(message), backgroundColor: Colors.red),
+      );
+    } on FirebaseException catch (e) {
+      // Tài khoản đã tạo nhưng lưu hồ sơ/số điện thoại lỗi (mạng, Rules) — báo để người dùng cập nhật lại
+      // trong "Thông tin cá nhân" sau khi đăng nhập.
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Đã tạo tài khoản nhưng chưa lưu được hồ sơ (${e.code}). Hãy đăng nhập và cập nhật lại thông tin cá nhân.'), backgroundColor: Colors.red),
       );
     } finally {
       setLoading(false);

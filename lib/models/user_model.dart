@@ -44,11 +44,11 @@ class AppUser {
     );
   }
 
-  // Chuyển từ Object sang JSON để đẩy lên Firestore/API
+  // Chuyển từ Object sang JSON để đẩy lên Firestore/API.
+  // [6B] Không kèm phone: số điện thoại lưu riêng ở user_private (ContactService), không ghi vào users.
   Map<String, dynamic> toJson() {
     return {
       'id': id,
-      'phone': phone,
       'name': name,
       'role': role,
       'avatar': avatar,

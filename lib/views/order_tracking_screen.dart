@@ -1,8 +1,19 @@
 import 'package:flutter/material.dart';
+import 'package:appthuetho/widgets/fit_text.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:appthuetho/services/chat_service.dart';
+import 'package:appthuetho/services/job_service.dart';
 import 'package:appthuetho/views/customer/chat_detail_screen_realtime.dart';
-import 'package:url_launcher/url_launcher.dart';
+import 'package:appthuetho/services/contact_service.dart';
+import 'package:appthuetho/utils/formatters.dart';
+import 'customer/diagnostics/estimate_approval_card.dart';
+import 'tracking_map_card.dart';
+import 'package:appthuetho/models/job_status.dart';
+import 'shared/completion_code_screen.dart';
+import 'shared/job_action_sheets.dart';
+import 'provider/job_progress_screen.dart';
+import 'shared/nameplate/nameplate_cards.dart';
+import 'shared/nameplate/nameplate_compare_card.dart';
 
 class OrderTrackingScreen extends StatefulWidget {
   final String jobId;
@@ -19,6 +30,7 @@ class OrderTrackingScreen extends StatefulWidget {
 }
 
 class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
+  final JobService _jobService = JobService();
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -39,29 +51,61 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
           }
 
           Map<String, dynamic> jobData = snapshot.data!.data() as Map<String, dynamic>;
-          String status = jobData['status'] ?? 'pending';
+          final String status = JobStatus.normalize(jobData['status']);
 
           return SingleChildScrollView(
             child: Column(
               children: [
                 // Timeline status
-                _buildStatusTimeline(status),
+                _buildStatusTimeline(status, diagnostic: jobData['flowType'] == 'diagnostic'),
+
+                // ĐÃ THÊM: bản đồ theo dõi vị trí thợ realtime (kiểu Grab) —
+                // trước đây màn này chỉ có timeline chữ, không có gì trực
+                // quan để khách/thợ biết đối phương đang ở đâu, còn bao xa.
+                if (jobData['technicianId'] != null &&
+                    const [JobStatus.accepted, JobStatus.enRoute].contains(status))
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    child: TrackingMapCard(
+                      technicianId: jobData['technicianId'] as String,
+                      destinationLat: (jobData['latitude'] as num).toDouble(),
+                      destinationLng: (jobData['longitude'] as num).toDouble(),
+                      destinationLabel: jobData['customerAddress'] ?? 'Địa chỉ khách hàng',
+                    ),
+                  ),
 
                 const SizedBox(height: 24),
 
                 // Job Details
                 _buildJobDetails(jobData),
 
+                // [Phase 7] Thông số thiết bị: tem khách / tem thợ (GET jobs/:id/nameplates).
+                // Tải lại khi backend ghi tem mới lên doc đơn.
+                if (status != JobStatus.cancelled)
+                  JobNameplatesCard(
+                    jobId: widget.jobId,
+                    viewer: widget.isProvider ? NameplateViewer.technician : NameplateViewer.customer,
+                    status: status,
+                    refreshToken: jobNameplateRefreshToken(jobData, status),
+                  ),
+
+                // ── Luồng "Chẩn đoán 3 lớp" (Bước 5): khách duyệt/từ chối
+                // báo giá số do thợ vừa gửi — Kịch bản A/B khép kín tại đây.
+                if (!widget.isProvider &&
+                    jobData['flowType'] == 'diagnostic' &&
+                    jobData['estimateStatus'] == 'pending_customer')
+                  EstimateApprovalCard(jobId: widget.jobId, jobData: jobData),
+
                 const SizedBox(height: 24),
 
                 // Thông tin thợ/khách hàng
-                if (status != 'pending') _buildContactInfo(jobData, widget.isProvider),
+                if (status != JobStatus.pending) _buildContactInfo(jobData, widget.isProvider),
 
                 const SizedBox(height: 24),
 
                 // Action buttons
                 if (!widget.isProvider) _buildCustomerActions(status, jobData), // Truyền thêm jobData vào đây
-                if (widget.isProvider) _buildProviderActions(status),
+                if (widget.isProvider) _buildProviderActions(status, jobData),
 
                 const SizedBox(height: 40),
               ],
@@ -90,10 +134,6 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
           ? (jobData['customerName'] ?? 'Khách hàng').toString()
           : (jobData['technicianName'] ?? jobData['providerName'] ?? 'Thợ').toString();
 
-      String otherUserPhone = widget.isProvider
-          ? (jobData['customerPhone'] ?? '').toString()
-          : (jobData['technicianPhone'] ?? jobData['providerPhone'] ?? '').toString();
-
       String otherUserAvatar = widget.isProvider
           ? (jobData['customerAvatar'] ?? '').toString()
           : (jobData['technicianAvatar'] ?? jobData['providerAvatar'] ?? '').toString();
@@ -115,7 +155,7 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
             otherUserId: otherUserId,
             otherUserName: otherUserName,
             otherUserAvatar: otherUserAvatar,
-            otherUserPhone: otherUserPhone,
+            jobId: widget.jobId,
           ),
         ),
       );
@@ -124,35 +164,50 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
     }
   }
 
-  // Hàm xử lý gọi điện
-  Future<void> _makePhoneCall(String phoneNumber) async {
-    if (phoneNumber.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Người dùng này chưa cập nhật số điện thoại!')),
-      );
-      return;
-    }
+  // Hàm xử lý gọi điện — [6B] số của bên kia không còn nằm trong đơn: server chỉ trả số khi hai bên đang có
+  // đơn với nhau (từ lúc thợ nhận đơn tới khi hoàn thành).
+  Future<void> _makePhoneCall() => ContactService().callForJob(context, widget.jobId);
 
-    final Uri callUri = Uri(scheme: 'tel', path: phoneNumber);
-    if (await canLaunchUrl(callUri)) {
-      await launchUrl(callUri);
-    } else {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Thiết bị của bạn không hỗ trợ gọi điện')),
-      );
-    }
-  }
-
-  Widget _buildStatusTimeline(String currentStatus) {
-    List<Map<String, dynamic>> statuses = [
-      {'title': 'Đang tìm thợ', 'status': 'pending', 'icon': Icons.search},
-      {'title': 'Đã nhận đơn', 'status': 'accepted', 'icon': Icons.check_circle},
-      {'title': 'Đang thực hiện', 'status': 'in_progress', 'icon': Icons.build},
-      {'title': 'Hoàn thành', 'status': 'completed', 'icon': Icons.done_all},
+  Widget _buildStatusTimeline(String currentStatus, {bool diagnostic = false}) {
+    final List<Map<String, dynamic>> statuses = [
+      {'title': 'Đang tìm thợ', 'status': JobStatus.pending, 'icon': Icons.search},
+      {'title': 'Đã có thợ nhận', 'status': JobStatus.accepted, 'icon': Icons.check_circle},
+      {'title': 'Thợ đang tới', 'status': JobStatus.enRoute, 'icon': Icons.directions_car},
+      {'title': 'Thợ đã đến, đang kiểm tra', 'status': JobStatus.arrivedInspecting, 'icon': Icons.location_on},
+      if (diagnostic) {'title': 'Chờ bạn duyệt báo giá', 'status': JobStatus.quotedWaitingApproval, 'icon': Icons.request_quote},
+      {'title': 'Đang sửa chữa', 'status': JobStatus.inProgress, 'icon': Icons.build},
+      {'title': 'Chờ bạn nghiệm thu', 'status': JobStatus.completedPendingConfirm, 'icon': Icons.verified_outlined},
+      {'title': 'Hoàn tất', 'status': JobStatus.closed, 'icon': Icons.done_all},
     ];
 
-    int currentIndex = statuses.indexWhere((s) => s['status'] == currentStatus);
+    if (currentStatus == JobStatus.cancelled || currentStatus == JobStatus.disputed) {
+      final cancelled = currentStatus == JobStatus.cancelled;
+      return Container(
+        width: double.infinity,
+        margin: const EdgeInsets.all(16),
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(
+          color: (cancelled ? Colors.red : const Color(0xFFD35400)).withOpacity(0.08),
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Row(
+          children: [
+            Icon(cancelled ? Icons.cancel : Icons.gavel, color: cancelled ? Colors.red : const Color(0xFFD35400)),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Text(
+                cancelled
+                    ? 'Đơn đã hủy. Khoản tiền bạn đã trả trước (nếu có) được hoàn về ví theo chính sách.'
+                    : 'Đơn đang được bộ phận hỗ trợ xử lý tranh chấp. Tiền được giữ an toàn cho đến khi có quyết định.',
+                style: const TextStyle(height: 1.4),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    final int currentIndex = statuses.indexWhere((s) => s['status'] == currentStatus);
 
     return Container(
       padding: const EdgeInsets.all(24),
@@ -208,8 +263,31 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
     );
   }
 
+  /// Trạng thái thanh toán suy ra từ escrow do backend ghi lên đơn (`paymentMethod`, `escrow.customerHeld`,
+  /// `escrowStatus`, `cashPortion`). Luồng escrow không dùng `paymentStatus` nữa.
+  ({String label, Color color})? _paymentBadge(Map<String, dynamic> jobData) {
+    final status = JobStatus.normalize(jobData['status']);
+    final method = (jobData['paymentMethod'] ?? 'CASH').toString();
+    final escrow = jobData['escrow'];
+    final held = escrow is Map ? ((escrow['customerHeld'] ?? 0) as num) : 0;
+    final escrowStatus = (jobData['escrowStatus'] ?? '').toString();
+
+    if (jobData['paymentStatus'] == 'paid' || status == JobStatus.closed) {
+      return (label: 'Đã thanh toán', color: Colors.green);
+    }
+    if (escrowStatus == 'FROZEN' || status == JobStatus.disputed) {
+      return (label: 'Tiền đang tạm giữ', color: Colors.orange);
+    }
+    if (status == JobStatus.cancelled) {
+      return held > 0 || escrowStatus == 'RESOLVED' ? (label: 'Đã xử lý hoàn tiền', color: Colors.grey) : null;
+    }
+    if (held > 0) return (label: 'Đã giữ ${formatVnd(held)} trong ví', color: const Color(0xFF00AEEF));
+    if (method == 'CASH') return (label: 'Trả tiền mặt khi xong', color: Colors.blueGrey);
+    return null;
+  }
+
   Widget _buildJobDetails(Map<String, dynamic> jobData) {
-    String paymentStatus = jobData['paymentStatus'] ?? 'unpaid';
+    final badge = _paymentBadge(jobData);
 
     return Container(
       margin: const EdgeInsets.symmetric(horizontal: 16),
@@ -225,12 +303,21 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              const Text('Chi tiết đơn hàng', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-              if (paymentStatus == 'paid')
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                  decoration: BoxDecoration(color: Colors.green.shade50, borderRadius: BorderRadius.circular(8)),
-                  child: const Text('Đã thanh toán', style: TextStyle(color: Colors.green, fontSize: 12, fontWeight: FontWeight.bold)),
+              const Flexible(
+                child: Text('Chi tiết đơn hàng',
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+              ),
+              if (badge != null)
+                Flexible(
+                  child: Container(
+                    margin: const EdgeInsets.only(left: 8),
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    decoration: BoxDecoration(color: badge.color.withValues(alpha: 0.1), borderRadius: BorderRadius.circular(8)),
+                    child: Text(badge.label,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(color: badge.color, fontSize: 12, fontWeight: FontWeight.bold)),
+                  ),
                 ),
             ],
           ),
@@ -238,7 +325,7 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
           _buildDetailRow('Dịch vụ', jobData['serviceType'] ?? 'N/A'),
           _buildDetailRow('Mô tả', jobData['description'] ?? 'Không có'),
           _buildDetailRow('Địa chỉ', jobData['customerAddress'] ?? 'N/A'),
-          _buildDetailRow('Giá dự kiến', '${jobData['estimatedPrice'] ?? 0}đ'),
+          _buildDetailRow('Giá dự kiến', formatPriceOrNegotiable(jobData['estimatedPrice'])),
           _buildDetailRow('Mã đơn', '#${widget.jobId.substring(0, 8).toUpperCase()}'),
         ],
       ),
@@ -285,7 +372,7 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
                       style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
                     ),
                     Text(
-                      isProvider ? (jobData['customerPhone'] ?? '') : (jobData['technicianPhone'] ?? ''),
+                      isProvider ? 'Khách hàng · bấm Gọi để liên hệ' : 'Thợ phụ trách · bấm Gọi để liên hệ',
                       style: TextStyle(color: Colors.grey[700]),
                     ),
                   ],
@@ -298,12 +385,9 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
             children: [
               Expanded(
                 child: ElevatedButton.icon(
-                  onPressed: () {
-                    String phoneToCall = isProvider ? (jobData['customerPhone'] ?? '') : (jobData['technicianPhone'] ?? jobData['providerPhone'] ?? '');
-                    _makePhoneCall(phoneToCall);
-                  },
+                  onPressed: _makePhoneCall,
                   icon: const Icon(Icons.phone),
-                  label: const Text('Gọi điện'),
+                  label: const FitText('Gọi điện'),
                   style: ElevatedButton.styleFrom(backgroundColor: Colors.green, foregroundColor: Colors.white),
                 ),
               ),
@@ -312,7 +396,7 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
                 child: ElevatedButton.icon(
                   onPressed: () => _handleChat(jobData),
                   icon: const Icon(Icons.chat),
-                  label: const Text('Nhắn tin'),
+                  label: const FitText('Nhắn tin'),
                   style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF00AEEF), foregroundColor: Colors.white),
                 ),
               ),
@@ -324,267 +408,124 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
   }
 
   // =====================================================================
-  // LOGIC HIỂN THỊ NÚT CHO KHÁCH HÀNG (ĐÃ TÍCH HỢP THANH TOÁN)
+  // NÚT HÀNH ĐỘNG CỦA KHÁCH (Phase 3): nghiệm thu bằng mã, hủy, báo sự cố, đánh giá.
+  // Thanh toán: chọn ví (tiền giữ trong escrow) hoặc tiền mặt ngay khi đặt đơn/duyệt báo giá;
+  // không còn bước "thanh toán sau" giả lập ghi thẳng Firestore như trước.
   // =====================================================================
   Widget _buildCustomerActions(String status, Map<String, dynamic> jobData) {
-    String paymentStatus = jobData['paymentStatus'] ?? 'unpaid';
+    final children = <Widget>[];
+    final paymentMethod = (jobData['paymentMethod'] ?? 'CASH').toString();
 
-    if (status == 'completed') {
-      if (paymentStatus != 'paid') {
-        // CHƯA THANH TOÁN -> Hiện nút Thanh toán ngay
-        return Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: SizedBox(
-            width: double.infinity,
-            child: ElevatedButton.icon(
-              onPressed: () => _showPaymentBottomSheet(context, jobData),
-              icon: const Icon(Icons.payment),
-              label: const Text('Thanh toán ngay', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: Colors.green,
-                foregroundColor: Colors.white,
-                padding: const EdgeInsets.symmetric(vertical: 14),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-              ),
-            ),
+    if (status == JobStatus.completedPendingConfirm) {
+      children.add(_fullButton(
+        icon: Icons.verified_outlined,
+        label: 'XEM MÃ NGHIỆM THU',
+        color: Colors.green,
+        onPressed: () => Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (_) => CompletionCodeScreen(jobId: widget.jobId, serviceType: (jobData['serviceType'] ?? '').toString()),
           ),
-        );
-      } else {
-        // ĐÃ THANH TOÁN -> Hiện nút Đánh giá thợ
-        return Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: Column(
-            children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  const Icon(Icons.check_circle, color: Colors.green, size: 24),
-                  const SizedBox(width: 8),
-                  Text('Đơn hàng đã được thanh toán', style: TextStyle(color: Colors.green[700], fontWeight: FontWeight.bold, fontSize: 16)),
-                ],
-              ),
-              const SizedBox(height: 16),
-              SizedBox(
-                width: double.infinity,
-                child: ElevatedButton.icon(
-                  onPressed: () => _showRatingDialog(),
-                  icon: const Icon(Icons.star),
-                  label: const Text('Đánh giá thợ', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: Colors.amber,
-                    foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(vertical: 14),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        );
+        ),
+      ));
+    }
+
+    if (status == JobStatus.closed) {
+      final cash = (jobData['cashPortion'] ?? 0) as num;
+      children.add(Container(
+        width: double.infinity,
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(color: Colors.green.withOpacity(0.08), borderRadius: BorderRadius.circular(12)),
+        child: Text(
+          paymentMethod == 'WALLET'
+              ? 'Đơn đã hoàn tất. Khoản thanh toán qua ví đã được chuyển cho thợ sau khi bạn nghiệm thu.'
+              : cash > 0
+                  ? 'Đơn đã hoàn tất. Phần trả tiền mặt cho thợ: ${formatVnd(cash)}.'
+                  : 'Đơn đã hoàn tất.',
+          style: TextStyle(color: Colors.green[800], height: 1.4),
+        ),
+      ));
+      if (jobData['customerRating'] == null) {
+        children.add(const SizedBox(height: 12));
+        children.add(_fullButton(icon: Icons.star, label: 'ĐÁNH GIÁ THỢ', color: Colors.amber, onPressed: _showRatingDialog));
       }
     }
 
-    if (status == 'pending' || status == 'accepted') {
-      return Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16),
-        child: OutlinedButton.icon(
-          onPressed: () => _showCancelDialog(),
-          icon: const Icon(Icons.cancel, color: Colors.red),
-          label: const Text('Hủy đơn', style: TextStyle(color: Colors.red)),
-          style: OutlinedButton.styleFrom(
-            minimumSize: const Size(double.infinity, 48),
-            side: const BorderSide(color: Colors.red),
-          ),
-        ),
-      );
+    if (JobStatus.canCancel(status)) {
+      if (children.isNotEmpty) children.add(const SizedBox(height: 12));
+      children.add(OutlinedButton.icon(
+        onPressed: () => _cancelAsCustomer(status, jobData),
+        icon: const Icon(Icons.cancel, color: Colors.red),
+        label: const Text('Hủy đơn', style: TextStyle(color: Colors.red)),
+        style: OutlinedButton.styleFrom(minimumSize: const Size(double.infinity, 48), side: const BorderSide(color: Colors.red)),
+      ));
     }
 
-    return const SizedBox();
-  }
-
-  // ===================================================================
-  // HÀM HIỂN THỊ BOTTOM SHEET THANH TOÁN
-  // ===================================================================
-  void _showPaymentBottomSheet(BuildContext context, Map<String, dynamic> jobData) {
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (BuildContext context) {
-        String selectedMethod = 'cash';
-        bool isProcessing = false;
-
-        return StatefulBuilder(
-          builder: (BuildContext context, StateSetter setModalState) {
-            return Container(
-              decoration: const BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-              ),
-              padding: const EdgeInsets.all(24),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Center(
-                    child: Container(
-                      width: 40, height: 4,
-                      decoration: BoxDecoration(color: Colors.grey[300], borderRadius: BorderRadius.circular(4)),
-                    ),
-                  ),
-                  const SizedBox(height: 24),
-                  const Text('Thanh toán đơn hàng', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
-                  const SizedBox(height: 8),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      const Text('Tổng thanh toán:', style: TextStyle(fontSize: 16, color: Colors.grey)),
-                      Text(
-                        '${(jobData['estimatedPrice'] ?? 0).toStringAsFixed(0)}đ',
-                        style: const TextStyle(fontSize: 24, fontWeight: FontWeight.bold, color: Colors.green),
-                      ),
-                    ],
-                  ),
-                  const Divider(height: 32),
-                  const Text('Chọn phương thức', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-                  const SizedBox(height: 16),
-
-                  _buildPaymentOption(
-                    title: 'Tiền mặt', icon: Icons.money, color: Colors.green,
-                    isSelected: selectedMethod == 'cash', onTap: () => setModalState(() => selectedMethod = 'cash'),
-                  ),
-                  _buildPaymentOption(
-                    title: 'Ví MoMo', icon: Icons.account_balance_wallet, color: Colors.pink,
-                    isSelected: selectedMethod == 'momo', onTap: () => setModalState(() => selectedMethod = 'momo'),
-                  ),
-                  _buildPaymentOption(
-                    title: 'VNPay', icon: Icons.qr_code_scanner, color: Colors.blue,
-                    isSelected: selectedMethod == 'vnpay', onTap: () => setModalState(() => selectedMethod = 'vnpay'),
-                  ),
-
-                  const SizedBox(height: 32),
-
-                  SizedBox(
-                    width: double.infinity,
-                    height: 50,
-                    child: ElevatedButton(
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: const Color(0xFF00AEEF),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                      ),
-                      onPressed: isProcessing ? null : () async {
-                        setModalState(() => isProcessing = true);
-                        await _processPayment(context, widget.jobId, selectedMethod);
-                        setModalState(() => isProcessing = false);
-                      },
-                      child: isProcessing
-                          ? const SizedBox(width: 24, height: 24, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
-                          : const Text('Xác nhận thanh toán', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.white)),
-                    ),
-                  ),
-                  SizedBox(height: MediaQuery.of(context).padding.bottom),
-                ],
-              ),
-            );
-          },
-        );
-      },
-    );
-  }
-
-  Widget _buildPaymentOption({required String title, required IconData icon, required Color color, required bool isSelected, required VoidCallback onTap}) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        margin: const EdgeInsets.only(bottom: 12),
-        padding: const EdgeInsets.all(16),
-        decoration: BoxDecoration(
-          border: Border.all(color: isSelected ? const Color(0xFF00AEEF) : Colors.grey.shade300, width: isSelected ? 2 : 1),
-          borderRadius: BorderRadius.circular(12),
-          color: isSelected ? const Color(0xFF00AEEF).withOpacity(0.05) : Colors.white,
+    if (JobStatus.customerCanDispute(status)) {
+      children.add(const SizedBox(height: 8));
+      children.add(TextButton.icon(
+        onPressed: () async {
+          final r = await showDisputeSheet(context, jobId: widget.jobId, asTechnician: false);
+          if (r != null && mounted) showActionResult(context, r, success: 'Đã gửi yêu cầu xử lý. Tiền của bạn được giữ an toàn.');
+        },
+        icon: const Icon(Icons.report_problem_outlined, color: Color(0xFFD35400)),
+        label: const Flexible(
+          child: Text('Báo sự cố / mở tranh chấp',
+              textAlign: TextAlign.center, style: TextStyle(color: Color(0xFFD35400))),
         ),
-        child: Row(
-          children: [
-            Icon(icon, color: color, size: 28),
-            const SizedBox(width: 16),
-            Expanded(child: Text(title, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w500))),
-            Icon(isSelected ? Icons.radio_button_checked : Icons.radio_button_off, color: isSelected ? const Color(0xFF00AEEF) : Colors.grey),
-          ],
+      ));
+    }
+
+    if (children.isEmpty) return const SizedBox();
+    return Padding(padding: const EdgeInsets.symmetric(horizontal: 16), child: Column(children: children));
+  }
+
+  Widget _fullButton({required IconData icon, required String label, required Color color, required VoidCallback onPressed}) {
+    return SizedBox(
+      width: double.infinity,
+      child: ElevatedButton.icon(
+        onPressed: onPressed,
+        icon: Icon(icon),
+        label: FitText(label, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+        style: ElevatedButton.styleFrom(
+          backgroundColor: color,
+          foregroundColor: Colors.white,
+          padding: const EdgeInsets.symmetric(vertical: 14),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
         ),
       ),
     );
   }
 
-  Future<void> _processPayment(BuildContext context, String jobId, String method) async {
-    try {
-      if (method == 'cash') {
-        await FirebaseFirestore.instance.collection('jobs').doc(jobId).update({
-          'paymentStatus': 'paid',
-          'paymentMethod': method,
-          'paidAt': FieldValue.serverTimestamp(),
-        });
-        if (context.mounted) {
-          Navigator.pop(context);
-          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Thanh toán thành công!'), backgroundColor: Colors.green));
-        }
-      } else {
-        await Future.delayed(const Duration(seconds: 2)); // Chờ ảo 2 giây để fake call API
-        await FirebaseFirestore.instance.collection('jobs').doc(jobId).update({
-          'paymentStatus': 'paid',
-          'paymentMethod': method,
-          'paidAt': FieldValue.serverTimestamp(),
-        });
-        if (context.mounted) {
-          Navigator.pop(context);
-          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Thanh toán qua $method thành công!'), backgroundColor: Colors.green));
-        }
-      }
-    } catch (e) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Lỗi thanh toán: $e'), backgroundColor: Colors.red));
-      }
+  Future<void> _cancelAsCustomer(String status, Map<String, dynamic> jobData) async {
+    String? warning;
+    if (jobData['jobType'] == 'scheduled' && status != JobStatus.pending) {
+      warning = 'Đây là đơn ĐẶT LỊCH đã có thợ nhận: hủy lúc này bạn sẽ MẤT tiền cọc.';
+    } else if (JobStatus.isAtSite(status) && jobData['flowType'] == 'diagnostic') {
+      warning = 'Thợ đã đến nơi: phí kiểm tra sẽ được tính cho thợ, các khoản khác được hoàn về ví.';
     }
+    final r = await showCancelJobDialog(context, jobId: widget.jobId, asTechnician: false, warning: warning);
+    if (r != null && mounted) showActionResult(context, r, success: 'Đã hủy đơn');
   }
 
   // =====================================================================
 
-  Widget _buildProviderActions(String status) {
-    if (status == 'accepted') {
-      return Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16),
-        child: ElevatedButton.icon(
-          onPressed: () async {
-            await FirebaseFirestore.instance.collection('jobs').doc(widget.jobId).update({
-              'status': 'in_progress',
-              'startedAt': FieldValue.serverTimestamp(),
-            });
-            ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Đã bắt đầu công việc')));
-          },
-          icon: const Icon(Icons.play_arrow),
-          label: const Text('Bắt đầu làm việc'),
-          style: ElevatedButton.styleFrom(minimumSize: const Size(double.infinity, 50), backgroundColor: const Color(0xFF00AEEF)),
+  // Thợ: mọi thao tác (xuất phát, check-in GPS, báo giá, hoàn thành, nhập mã nghiệm thu) nằm ở
+  // màn Tiến trình công việc — một nơi duy nhất theo máy trạng thái, tránh hai màn hình làm lệch nhau.
+  Widget _buildProviderActions(String status, Map<String, dynamic> jobData) {
+    if (JobStatus.isTerminal(status)) return const SizedBox();
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: _fullButton(
+        icon: Icons.play_circle_outline,
+        label: 'MỞ TIẾN TRÌNH CÔNG VIỆC',
+        color: const Color(0xFF00AEEF),
+        onPressed: () => Navigator.push(
+          context,
+          MaterialPageRoute(builder: (_) => JobProgressScreen(jobId: widget.jobId, jobData: {...jobData, 'id': widget.jobId})),
         ),
-      );
-    }
-
-    if (status == 'in_progress') {
-      return Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16),
-        child: ElevatedButton.icon(
-          onPressed: () async {
-            await FirebaseFirestore.instance.collection('jobs').doc(widget.jobId).update({
-              'status': 'completed',
-              'completedAt': FieldValue.serverTimestamp(),
-            });
-            ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Đã hoàn thành!')));
-          },
-          icon: const Icon(Icons.check_circle),
-          label: const Text('Hoàn thành'),
-          style: ElevatedButton.styleFrom(minimumSize: const Size(double.infinity, 50), backgroundColor: Colors.green),
-        ),
-      );
-    }
-    return const SizedBox();
+      ),
+    );
   }
 
   void _showRatingDialog() {
@@ -604,7 +545,8 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
                 borderRadius: BorderRadius.only(topLeft: Radius.circular(24), topRight: Radius.circular(24)),
               ),
               padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom + 24, top: 16, left: 24, right: 24),
-              child: Column(
+              child: SingleChildScrollView(
+               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Container(width: 40, height: 5, decoration: BoxDecoration(color: Colors.grey[300], borderRadius: BorderRadius.circular(10))),
@@ -613,8 +555,10 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
                   const SizedBox(height: 8),
                   Text('Vui lòng đánh giá trải nghiệm của bạn với thợ', textAlign: TextAlign.center, style: TextStyle(color: Colors.grey[600], fontSize: 14)),
                   const SizedBox(height: 24),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
+                  FittedBox(
+                   fit: BoxFit.scaleDown,
+                   child: Row(
+                    mainAxisSize: MainAxisSize.min,
                     children: List.generate(5, (index) {
                       return GestureDetector(
                         onTap: () => setModalState(() => rating = index + 1),
@@ -624,6 +568,7 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
                         ),
                       );
                     }),
+                   ),
                   ),
                   const SizedBox(height: 12),
                   Text(_getRatingText(rating), style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: Colors.amber)),
@@ -645,10 +590,21 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
                   SizedBox(
                     width: double.infinity,
                     child: ElevatedButton(
-                      onPressed: () {
-                        Navigator.pop(context);
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(content: Text('Cảm ơn bạn đã gửi đánh giá!'), backgroundColor: Colors.green, behavior: SnackBarBehavior.floating),
+                      onPressed: () async {
+                        final navigatorContext = context;
+                        final result = await _jobService.rateJob(
+                          widget.jobId,
+                          rating: rating,
+                          review: reviewController.text.trim(),
+                        );
+                        if (!navigatorContext.mounted) return;
+                        Navigator.pop(navigatorContext);
+                        ScaffoldMessenger.of(navigatorContext).showSnackBar(
+                          SnackBar(
+                            content: Text(result['success'] == true ? 'Cảm ơn bạn đã gửi đánh giá!' : (result['message'] ?? 'Không thể gửi đánh giá')),
+                            backgroundColor: result['success'] == true ? Colors.green : Colors.red,
+                            behavior: SnackBarBehavior.floating,
+                          ),
                         );
                       },
                       style: ElevatedButton.styleFrom(
@@ -661,6 +617,7 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
                     ),
                   ),
                 ],
+               ),
               ),
             );
           },
@@ -680,29 +637,4 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
     }
   }
 
-  void _showCancelDialog() {
-    showDialog(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Hủy đơn hàng?'),
-        content: const Text('Bạn có chắc muốn hủy đơn này không?'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Không')),
-          ElevatedButton(
-            onPressed: () async {
-              await FirebaseFirestore.instance.collection('jobs').doc(widget.jobId).update({
-                'status': 'cancelled',
-                'cancelledAt': FieldValue.serverTimestamp(),
-              });
-              Navigator.pop(context);
-              Navigator.pop(context);
-              ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Đã hủy đơn')));
-            },
-            style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
-            child: const Text('Hủy đơn'),
-          ),
-        ],
-      ),
-    );
-  }
 }

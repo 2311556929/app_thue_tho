@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
+import '../../models/job_status.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:intl/intl.dart';
+import '../../utils/formatters.dart';
 
 class JobHistoryScreen extends StatefulWidget {
   const JobHistoryScreen({super.key});
@@ -24,17 +26,25 @@ class _JobHistoryScreenState extends State<JobHistoryScreen> {
       body: Column(
         children: [
           // Filter tabs
+          // ĐÃ SỬA: 3 FilterChip ('Tất cả', 'Hoàn thành', 'Đã hủy') đặt
+          // trong Row thường không co giãn được, nên trên màn hình hẹp
+          // hoặc cỡ chữ lớn sẽ bị "RenderFlex overflowed... on the right"
+          // (sọc vàng đen). Bọc trong SingleChildScrollView để cuộn ngang
+          // thay vì tràn ra ngoài.
           Container(
             color: Colors.white,
             padding: const EdgeInsets.all(16),
-            child: Row(
-              children: [
-                _buildFilterChip('Tất cả', 'all'),
-                const SizedBox(width: 8),
-                _buildFilterChip('Hoàn thành', 'completed'),
-                const SizedBox(width: 8),
-                _buildFilterChip('Đã hủy', 'cancelled'),
-              ],
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  _buildFilterChip('Tất cả', 'all'),
+                  const SizedBox(width: 8),
+                  _buildFilterChip('Hoàn thành', 'completed'),
+                  const SizedBox(width: 8),
+                  _buildFilterChip('Đã hủy', 'cancelled'),
+                ],
+              ),
             ),
           ),
 
@@ -75,8 +85,11 @@ class _JobHistoryScreenState extends State<JobHistoryScreen> {
         .orderBy('createdAt', descending: true);
 
     // Apply filter
-    if (_selectedFilter != 'all') {
-      query = query.where('status', isEqualTo: _selectedFilter);
+    // Bộ lọc gồm cả giá trị chuẩn lẫn giá trị cũ (dữ liệu chưa chạy migrate:jobs)
+    if (_selectedFilter == 'completed') {
+      query = query.where('status', whereIn: JobStatus.closedValues);
+    } else if (_selectedFilter == 'cancelled') {
+      query = query.where('status', whereIn: const [JobStatus.cancelled, 'cancelled', 'no_technician_found']);
     }
 
     return StreamBuilder<QuerySnapshot>(
@@ -84,6 +97,19 @@ class _JobHistoryScreenState extends State<JobHistoryScreen> {
       builder: (context, snapshot) {
         if (snapshot.connectionState == ConnectionState.waiting) {
           return const Center(child: CircularProgressIndicator());
+        }
+
+        if (snapshot.hasError) {
+          return Center(
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: Text(
+                'Không tải được lịch sử:\n${snapshot.error}',
+                textAlign: TextAlign.center,
+                style: TextStyle(color: Colors.grey[600]),
+              ),
+            ),
+          );
         }
 
         if (!snapshot.hasData || snapshot.data!.docs.isEmpty) {
@@ -132,7 +158,14 @@ class _JobHistoryScreenState extends State<JobHistoryScreen> {
     final status = jobData['status'] ?? '';
     final serviceType = jobData['serviceType'] ?? 'Dịch vụ';
     final customerName = jobData['customerName'] ?? 'Khách hàng';
-    final estimatedPrice = (jobData['estimatedPrice'] ?? 0).toDouble();
+    // ĐÃ SỬA: label bên dưới ghi "Thu nhập:" nhưng lại hiển thị
+    // estimatedPrice (giá GỐC đơn, trước khi trừ hoa hồng hệ thống) —
+    // gây hiểu lầm thợ nhận được nhiều hơn số tiền thật đã vào ví. Ưu
+    // tiên hiển thị "technicianEarning" (đã trừ hoa hồng) khi có.
+    final netEarning = jobData['technicianEarning'];
+    final displayedAmount = netEarning != null
+        ? (netEarning as num).toDouble()
+        : (jobData['estimatedPrice'] ?? 0).toDouble();
     final completedAt = jobData['completedAt'] as Timestamp?;
 
     String dateString = 'N/A';
@@ -186,9 +219,13 @@ class _JobHistoryScreenState extends State<JobHistoryScreen> {
               children: [
                 const Icon(Icons.person_outline, size: 16, color: Colors.grey),
                 const SizedBox(width: 4),
-                Text(
-                  customerName,
-                  style: TextStyle(color: Colors.grey[700]),
+                Expanded(
+                  child: Text(
+                    customerName,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: Colors.grey[700]),
+                  ),
                 ),
               ],
             ),
@@ -197,9 +234,13 @@ class _JobHistoryScreenState extends State<JobHistoryScreen> {
               children: [
                 const Icon(Icons.calendar_today, size: 16, color: Colors.grey),
                 const SizedBox(width: 4),
-                Text(
-                  dateString,
-                  style: TextStyle(color: Colors.grey[700]),
+                Expanded(
+                  child: Text(
+                    dateString,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: Colors.grey[700]),
+                  ),
                 ),
               ],
             ),
@@ -211,12 +252,18 @@ class _JobHistoryScreenState extends State<JobHistoryScreen> {
                   'Thu nhập:',
                   style: TextStyle(color: Colors.grey[600]),
                 ),
-                Text(
-                  '${estimatedPrice.toStringAsFixed(0)}đ',
-                  style: const TextStyle(
-                    fontSize: 18,
-                    fontWeight: FontWeight.bold,
-                    color: Colors.green,
+                const SizedBox(width: 8),
+                Flexible(
+                  child: Text(
+                    formatPriceOrNegotiable(displayedAmount),
+                    style: const TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.bold,
+                      color: Colors.green,
+                    ),
+                    textAlign: TextAlign.right,
+                    overflow: TextOverflow.ellipsis,
+                    maxLines: 1,
                   ),
                 ),
               ],
@@ -228,28 +275,17 @@ class _JobHistoryScreenState extends State<JobHistoryScreen> {
   }
 
   Color _getStatusColor(String status) {
-    switch (status) {
-      case 'completed':
+    switch (JobStatus.normalize(status)) {
+      case JobStatus.closed:
         return Colors.green;
-      case 'cancelled':
+      case JobStatus.cancelled:
         return Colors.red;
+      case JobStatus.disputed:
+        return const Color(0xFFD35400);
       default:
         return Colors.orange;
     }
   }
 
-  String _getStatusText(String status) {
-    switch (status) {
-      case 'completed':
-        return 'Hoàn thành';
-      case 'cancelled':
-        return 'Đã hủy';
-      case 'in_progress':
-        return 'Đang làm';
-      case 'accepted':
-        return 'Đã nhận';
-      default:
-        return 'Pending';
-    }
-  }
+  String _getStatusText(String status) => JobStatus.label(status);
 }

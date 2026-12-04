@@ -45,10 +45,12 @@ class _SearchingTechnicianScreenState extends State<SearchingTechnicianScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       body: Center(
+       child: SingleChildScrollView(
+        padding: const EdgeInsets.symmetric(horizontal: 24),
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            const SizedBox(height: 100),
+            const SizedBox(height: 60),
             // Animation loading
             const CircularProgressIndicator(
               color: Color(0xFF00AEEF),
@@ -57,6 +59,7 @@ class _SearchingTechnicianScreenState extends State<SearchingTechnicianScreen> {
             const SizedBox(height: 40),
             const Text(
               'Đang lọc thợ gần nhất...',
+              textAlign: TextAlign.center,
               style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
             ),
             const SizedBox(height: 12),
@@ -64,7 +67,7 @@ class _SearchingTechnicianScreenState extends State<SearchingTechnicianScreen> {
               'Chỉ mất vài giây thôi ạ',
               style: TextStyle(fontSize: 16, color: Colors.grey),
             ),
-            const SizedBox(height: 80),
+            const SizedBox(height: 48),
             // Có thể thêm icon thợ hoặc map nhỏ nếu muốn
             Image.asset(
               'assets/images/searching.gif',
@@ -73,6 +76,7 @@ class _SearchingTechnicianScreenState extends State<SearchingTechnicianScreen> {
             ),
           ],
         ),
+       ),
       ),
     );
   }

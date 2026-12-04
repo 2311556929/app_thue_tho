@@ -1,10 +1,12 @@
 // lib/views/customer/home_screen.dart
 import 'package:appthuetho/views/customer/notification_screen.dart';
-import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
+import 'package:appthuetho/widgets/fit_text.dart';
 import 'package:provider/provider.dart';
 import '../../controllers/auth_controller.dart';
-import 'post_job_screen.dart';
+import 'diagnostics/symptom_selection_screen.dart';
+import 'shopping_screen.dart';
+import 'technicians/home_technician_sections.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -75,9 +77,9 @@ class _HomeScreenState extends State<HomeScreen> {
                 const SizedBox(height: 24),
                 _buildQuickActions(),
                 const SizedBox(height: 24),
-                _buildSectionHeader('Thợ nổi bật', () {}),
-                const SizedBox(height: 14),
-                _buildFeaturedTechnicians(),
+                // Thợ cũ / thợ thân thiết (tự ẩn khi khách chưa có) rồi tới Thợ nổi bật.
+                const HomeMyTechniciansSection(),
+                const HomeFeaturedTechniciansSection(),
                 const SizedBox(height: 32),
               ],
             ),
@@ -116,6 +118,8 @@ class _HomeScreenState extends State<HomeScreen> {
                       children: [
                         Text(
                           'Xin chào, $name 👋',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
                             color: Colors.white,
                             fontSize: 22,
@@ -202,9 +206,13 @@ class _HomeScreenState extends State<HomeScreen> {
                     color: Color(0xFF00AEEF), size: 18),
               ),
               const SizedBox(width: 10),
-              Text('Tìm thợ hoặc dịch vụ...',
-                  style: TextStyle(color: Colors.grey[400], fontSize: 14)),
-              const Spacer(),
+              Expanded(
+                child: Text('Tìm thợ hoặc dịch vụ...',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: Colors.grey[400], fontSize: 14)),
+              ),
+              const SizedBox(width: 8),
               Container(
                 padding:
                 const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
@@ -288,7 +296,7 @@ class _HomeScreenState extends State<HomeScreen> {
                               onTap: () => Navigator.push(
                                   context,
                                   MaterialPageRoute(
-                                      builder: (_) => const PostJobScreen())),
+                                      builder: (_) => const SymptomSelectionScreen())),
                               child: Container(
                                 padding: const EdgeInsets.symmetric(
                                     horizontal: 16, vertical: 8),
@@ -347,11 +355,15 @@ class _HomeScreenState extends State<HomeScreen> {
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          Text(title,
-              style: const TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.w800,
-                  color: Color(0xFF1A1A2E))),
+          Flexible(
+            child: Text(title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.w800,
+                    color: Color(0xFF1A1A2E))),
+          ),
           if (onMore != null)
             TextButton(
               onPressed: onMore,
@@ -374,7 +386,8 @@ class _HomeScreenState extends State<HomeScreen> {
           crossAxisCount: 4,
           crossAxisSpacing: 12,
           mainAxisSpacing: 12,
-          childAspectRatio: 0.72,
+          // Chiều cao cố định thay cho tỉ lệ: máy hẹp (320dp) tỉ lệ 0.72 chỉ còn ~87dp, chữ 2 dòng bị tràn.
+          mainAxisExtent: 106,
         ),
         itemCount: 8,
         itemBuilder: (_, i) =>
@@ -392,7 +405,7 @@ class _HomeScreenState extends State<HomeScreen> {
         Navigator.push(
             context,
             MaterialPageRoute(
-                builder: (_) => PostJobScreen(selectedService: s['name'])));
+                builder: (_) => SymptomSelectionScreen(initialDeviceType: s['name'] as String)));
       },
       child: Container(
         decoration: BoxDecoration(
@@ -488,13 +501,13 @@ class _HomeScreenState extends State<HomeScreen> {
             children: [
               Expanded(
                 child: _buildActionCard(
-                  'Đơn khẩn cấp',
-                  'Thợ đến trong 30 phút',
-                  Icons.bolt_rounded,
-                  const Color(0xFFEF4444),
-                  const Color(0xFFFEE2E2),
+                  'Mua sắm',
+                  'Vật tư & dụng cụ sửa chữa',
+                  Icons.storefront_rounded,
+                  const Color(0xFFF97316),
+                  const Color(0xFFFFEDD5),
                       () => Navigator.push(context,
-                      MaterialPageRoute(builder: (_) => const PostJobScreen())),
+                      MaterialPageRoute(builder: (_) => const ShoppingScreen())),
                 ),
               ),
               const SizedBox(width: 12),
@@ -520,7 +533,7 @@ class _HomeScreenState extends State<HomeScreen> {
     return GestureDetector(
       onTap: onTap,
       child: Container(
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.all(12),
         decoration: BoxDecoration(
           color: Colors.white,
           borderRadius: BorderRadius.circular(16),
@@ -534,17 +547,18 @@ class _HomeScreenState extends State<HomeScreen> {
         child: Row(
           children: [
             Container(
-              width: 44,
-              height: 44,
+              width: 40,
+              height: 40,
               decoration: BoxDecoration(color: bgColor, borderRadius: BorderRadius.circular(12)),
-              child: Icon(icon, color: color, size: 24),
+              child: Icon(icon, color: color, size: 22),
             ),
-            const SizedBox(width: 10),
+            const SizedBox(width: 8),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(title,
+                  FitText(title,
+                      alignment: Alignment.centerLeft,
                       style: const TextStyle(
                           fontSize: 13,
                           fontWeight: FontWeight.w700,
@@ -563,107 +577,6 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Widget _buildFeaturedTechnicians() {
-    return SizedBox(
-      height: 155,
-      child: StreamBuilder<QuerySnapshot>(
-        stream: FirebaseFirestore.instance
-            .collection('users')
-            .where('role', isEqualTo: 'provider')
-            .limit(10)
-            .snapshots(),
-        builder: (_, snap) {
-          if (snap.connectionState == ConnectionState.waiting) {
-            return const Center(
-                child: CircularProgressIndicator(color: Color(0xFF00AEEF)));
-          }
-          if (!snap.hasData || snap.data!.docs.isEmpty) {
-            return Center(
-                child: Text('Chưa có thợ', style: TextStyle(color: Colors.grey[400])));
-          }
-          final list = snap.data!.docs
-              .map((d) => d.data() as Map<String, dynamic>)
-              .toList()
-            ..sort((a, b) =>
-                (b['rating'] ?? 0.0).compareTo(a['rating'] ?? 0.0));
-          return ListView.builder(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            itemCount: list.length,
-            itemBuilder: (_, i) => _buildTechCard(list[i]),
-          );
-        },
-      ),
-    );
-  }
-
-  Widget _buildTechCard(Map<String, dynamic> d) {
-    final name = d['name'] as String? ?? 'Thợ';
-    final avatar = d['avatar'] as String? ?? '';
-    final rating = (d['rating'] ?? 5.0).toDouble();
-    final jobs = d['completedJobs'] ?? d['jobCount'] ?? 0;
-
-    return Container(
-      width: 115,
-      margin: const EdgeInsets.only(right: 12),
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(16),
-        boxShadow: [
-          BoxShadow(
-              color: Colors.black.withOpacity(0.06),
-              blurRadius: 10,
-              offset: const Offset(0, 3))
-        ],
-      ),
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Stack(
-            alignment: Alignment.bottomRight,
-            children: [
-              CircleAvatar(
-                radius: 28,
-                backgroundColor: Colors.grey[100],
-                backgroundImage: avatar.isNotEmpty
-                    ? NetworkImage(avatar)
-                    : const NetworkImage('https://i.pravatar.cc/150?img=11'),
-              ),
-              Container(
-                width: 14,
-                height: 14,
-                decoration: BoxDecoration(
-                  color: Colors.green,
-                  shape: BoxShape.circle,
-                  border: Border.all(color: Colors.white, width: 2),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          Text(name,
-              style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis),
-          const SizedBox(height: 4),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              const Icon(Icons.star_rounded, color: Color(0xFFFFC107), size: 13),
-              const SizedBox(width: 2),
-              Text(rating.toStringAsFixed(1),
-                  style: const TextStyle(
-                      fontSize: 11, fontWeight: FontWeight.w600)),
-            ],
-          ),
-          const SizedBox(height: 3),
-          Text('$jobs đơn',
-              style: TextStyle(fontSize: 10, color: Colors.grey[500])),
-        ],
-      ),
-    );
-  }
 
   void _showAllServices() {
     showModalBottomSheet(
@@ -700,7 +613,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   crossAxisCount: 4,
                   crossAxisSpacing: 12,
                   mainAxisSpacing: 12,
-                  childAspectRatio: 0.72,
+                  mainAxisExtent: 106,
                 ),
                 itemCount: _allServices.length,
                 itemBuilder: (_, i) =>
@@ -717,6 +630,7 @@ class _HomeScreenState extends State<HomeScreen> {
     showDialog(
       context: context,
       builder: (_) => AlertDialog(
+        scrollable: true, // nội dung dài vẫn cuộn được trên màn hình thấp
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
         title: const Text('Lưu ý khi đặt lịch'),
         content: const Text(
@@ -735,7 +649,8 @@ class _HomeScreenState extends State<HomeScreen> {
             onPressed: () {
               Navigator.pop(context);
               Navigator.push(context,
-                  MaterialPageRoute(builder: (_) => const PostJobScreen()));
+                  MaterialPageRoute(
+                      builder: (_) => const SymptomSelectionScreen(isScheduling: true)));
             },
             child: const Text('Đặt lịch'),
           ),
@@ -809,7 +724,7 @@ class ServiceSearchDelegate extends SearchDelegate<String?> {
             context,
             MaterialPageRoute(
                 builder: (_) =>
-                    PostJobScreen(selectedService: s['name'] as String)),
+                    SymptomSelectionScreen(initialDeviceType: s['name'] as String)),
           ),
         );
       },

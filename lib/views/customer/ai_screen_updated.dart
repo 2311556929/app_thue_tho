@@ -151,6 +151,7 @@ class _AiScreenCompleteState extends State<AiScreenComplete> {
               showDialog(
                 context: context,
                 builder: (context) => AlertDialog(
+                  scrollable: true, // nội dung dài vẫn cuộn được trên màn hình thấp
                   title: const Text('Về Thợ AI'),
                   content: const Text(
                     'Tôi là trợ lý AI với 20 năm kinh nghiệm sửa chữa.\n\n'
@@ -177,6 +178,7 @@ class _AiScreenCompleteState extends State<AiScreenComplete> {
               showDialog(
                 context: context,
                 builder: (context) => AlertDialog(
+                  scrollable: true, // nội dung dài vẫn cuộn được trên màn hình thấp
                   title: const Text('Xóa lịch sử chat?'),
                   content: const Text('Tất cả tin nhắn sẽ bị xóa'),
                   actions: [

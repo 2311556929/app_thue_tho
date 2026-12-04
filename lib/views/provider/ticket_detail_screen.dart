@@ -56,6 +56,7 @@ class _TicketDetailScreenState extends State<TicketDetailScreen> {
     showDialog(
       context: context,
       builder: (context) => AlertDialog(
+        scrollable: true, // nội dung dài vẫn cuộn được trên màn hình thấp
         title: const Text('Xác nhận hủy'),
         content: const Text('Bạn có chắc chắn muốn hủy yêu cầu hỗ trợ này không?'),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),

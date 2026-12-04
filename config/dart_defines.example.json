@@ -1,0 +1,7 @@
+{
+  "API_BASE_URL": "http://10.0.2.2:5000/api",
+  "USE_FIREBASE_EMULATOR": "false",
+  "FIREBASE_EMULATOR_HOST": "",
+  "SUPPORT_HOTLINE": "",
+  "SUPPORT_EMAIL": ""
+}

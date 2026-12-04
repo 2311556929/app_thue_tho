@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart';
+import 'package:geocoding/geocoding.dart' show placemarkFromCoordinates;
 import 'package:geolocator/geolocator.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -121,13 +123,19 @@ class LocationService {
   }
 
   // Lấy địa chỉ từ tọa độ (Geocoding)
+  // Dùng gói geocoding (bộ giải mã địa chỉ của hệ điều hành), cùng cách ghép địa chỉ với màn đăng việc.
   Future<String> getAddressFromCoordinates(double lat, double lng) async {
     try {
-      // TODO: Implement với Google Geocoding API hoặc package geocoding
-      // Tạm thời return placeholder
-      return 'Địa chỉ gần ($lat, $lng)';
+      final placemarks = await placemarkFromCoordinates(lat, lng);
+      if (placemarks.isEmpty) return 'Không xác định được địa chỉ';
+      final p = placemarks.first;
+      final parts = [p.street, p.subLocality, p.subAdministrativeArea, p.administrativeArea]
+          .whereType<String>()
+          .where((s) => s.trim().isNotEmpty)
+          .toList();
+      return parts.isEmpty ? 'Không xác định được địa chỉ' : parts.join(', ');
     } catch (e) {
-      print('Lỗi geocoding: $e');
+      debugPrint('Lỗi geocoding: $e');
       return 'Không xác định được địa chỉ';
     }
   }

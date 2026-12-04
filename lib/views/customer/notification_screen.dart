@@ -35,11 +35,20 @@ class _NotificationScreenState extends State<NotificationScreen>
       .doc(_uid)
       .collection('items');
 
+  // ĐÃ SỬA: query cũ ".orderBy('createdAt').where('isRead', false)" trên
+  // tab "Chưa đọc" đòi hỏi Composite Index (isRead ASC, createdAt DESC)
+  // chưa tồn tại trên Firebase → màn hình crash "failed-precondition".
+  //
+  // Giải pháp: tách thành 2 query riêng:
+  //   - Tab "Tất cả"   → orderBy('createdAt') thôi (chỉ cần single-field index)
+  //   - Tab "Chưa đọc" → where('isRead', false) thôi, sort client-side
   Stream<QuerySnapshot>? _stream({bool unreadOnly = false}) {
     if (_col == null) return null;
-    Query q = _col!.orderBy('createdAt', descending: true).limit(60);
-    if (unreadOnly) q = q.where('isRead', isEqualTo: false);
-    return q.snapshots();
+    if (unreadOnly) {
+      // Không thêm orderBy để không cần composite index; sắp xếp ở _buildList
+      return _col!.where('isRead', isEqualTo: false).limit(60).snapshots();
+    }
+    return _col!.orderBy('createdAt', descending: true).limit(60).snapshots();
   }
 
   Future<void> _markRead(String docId) async {
@@ -171,7 +180,19 @@ class _NotificationScreenState extends State<NotificationScreen>
           return _buildErrorState(isPermission, err);
         }
 
-        final docs = snap.data?.docs ?? [];
+        final rawDocs = snap.data?.docs ?? [];
+        // Tab "Chưa đọc" không dùng orderBy trong query (tránh lỗi index),
+        // nên sắp xếp ở đây theo createdAt giảm dần.
+        final docs = unreadOnly
+            ? (List.of(rawDocs)
+              ..sort((a, b) {
+                final aTs = (a.data() as Map<String, dynamic>)['createdAt'];
+                final bTs = (b.data() as Map<String, dynamic>)['createdAt'];
+                final at = aTs is Timestamp ? aTs.millisecondsSinceEpoch : 0;
+                final bt = bTs is Timestamp ? bTs.millisecondsSinceEpoch : 0;
+                return bt.compareTo(at);
+              }))
+            : rawDocs;
         if (docs.isEmpty) return _buildEmpty(unreadOnly);
 
         return ListView.builder(
@@ -478,6 +499,18 @@ class _NotifCard extends StatelessWidget {
             const Color(0xFFFCE4EC));
       case 'cancelled':
         return _Cfg(Icons.cancel_rounded, Colors.red, const Color(0xFFFFEBEE));
+      case 'warranty_set':
+        return _Cfg(Icons.shield_rounded, const Color(0xFF10B981),
+            const Color(0xFFE7F9F1));
+      case 'warranty_expired':
+        return _Cfg(Icons.shield_moon_rounded, Colors.grey,
+            const Color(0xFFF5F5F5));
+      case 'warranty_complaint':
+        return _Cfg(Icons.report_problem_rounded, const Color(0xFFFF9500),
+            const Color(0xFFFFF3E0));
+      case 'warranty_resolved':
+        return _Cfg(Icons.verified_rounded, const Color(0xFF00AEEF),
+            const Color(0xFFE8F7FF));
       default:
         return _Cfg(Icons.notifications_rounded, Colors.grey,
             const Color(0xFFF5F5F5));

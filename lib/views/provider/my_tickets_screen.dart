@@ -24,8 +24,6 @@ class _MyTicketsScreenState extends State<MyTicketsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    const Color primaryColor = Color(0xFF00AEEF);
-
     return Scaffold(
       backgroundColor: const Color(0xFFF9FAFB), // Nền xám sáng hiện đại
       appBar: AppBar(
@@ -226,7 +224,8 @@ class _MyTicketsScreenState extends State<MyTicketsScreen> {
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Container(
+                    Flexible(
+                     child: Container(
                       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                       decoration: BoxDecoration(
                         color: statusColor.withOpacity(0.1),
@@ -238,17 +237,23 @@ class _MyTicketsScreenState extends State<MyTicketsScreen> {
                         children: [
                           Icon(Icons.circle, size: 8, color: statusColor),
                           const SizedBox(width: 6),
-                          Text(
-                            _getStatusText(status),
-                            style: TextStyle(
-                              color: statusColor,
-                              fontSize: 12,
-                              fontWeight: FontWeight.bold,
+                          Flexible(
+                            child: Text(
+                              _getStatusText(status),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: statusColor,
+                                fontSize: 12,
+                                fontWeight: FontWeight.bold,
+                              ),
                             ),
                           ),
                         ],
                       ),
+                     ),
                     ),
+                    const SizedBox(width: 8),
                     Text(
                       '#${ticketId.substring(0, 6).toUpperCase()}',
                       style: TextStyle(fontSize: 13, color: Colors.grey.shade400, fontWeight: FontWeight.w600),
@@ -285,16 +290,17 @@ class _MyTicketsScreenState extends State<MyTicketsScreen> {
                 ),
 
                 // Footer Card: Icon Thời gian, Danh mục, Ưu tiên
-                Row(
+                Wrap(
+                  spacing: 16,
+                  runSpacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     _buildInfoChip(Icons.category_outlined, category),
-                    const SizedBox(width: 16),
                     _buildInfoChip(
                       Icons.flag_outlined,
                       priority,
                       iconColor: _getPriorityColor(priority),
                     ),
-                    const Spacer(),
                     Text(
                       dateString,
                       style: TextStyle(fontSize: 12, color: Colors.grey.shade500, fontWeight: FontWeight.w500),
@@ -316,9 +322,13 @@ class _MyTicketsScreenState extends State<MyTicketsScreen> {
       children: [
         Icon(icon, size: 14, color: iconColor ?? Colors.grey.shade500),
         const SizedBox(width: 4),
-        Text(
-          label,
-          style: TextStyle(fontSize: 13, color: Colors.grey.shade600, fontWeight: FontWeight.w500),
+        Flexible(
+          child: Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(fontSize: 13, color: Colors.grey.shade600, fontWeight: FontWeight.w500),
+          ),
         ),
       ],
     );

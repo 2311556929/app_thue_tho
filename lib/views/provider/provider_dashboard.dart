@@ -1,11 +1,20 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:appthuetho/widgets/fit_text.dart';
+import '../../models/job_status.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import '../../services/job_service.dart';
+import '../customer/notification_screen.dart';
+import 'warranty/warranty_tickets_screen.dart';
+import 'tier/my_tier_screen.dart';
 
 class ProviderDashboard extends StatefulWidget {
   final VoidCallback? onViewNewOrders;
+  final VoidCallback? onViewNotifications;
 
-  const ProviderDashboard({super.key, this.onViewNewOrders});
+  const ProviderDashboard({super.key, this.onViewNewOrders, this.onViewNotifications});
 
   @override
   State<ProviderDashboard> createState() => _ProviderDashboardState();
@@ -16,6 +25,10 @@ class _ProviderDashboardState extends State<ProviderDashboard> with SingleTicker
   late AnimationController _radarController;
   int _newOrdersCount = 0;
 
+  // ── Stats thực từ Firestore ──
+  double _todayEarnings = 0;
+  int _todayCompleted = 0;
+
   @override
   void initState() {
     super.initState();
@@ -25,31 +38,41 @@ class _ProviderDashboardState extends State<ProviderDashboard> with SingleTicker
     );
     _loadOnlineStatus();
     _listenToNewOrders();
+    _loadStats();
   }
 
   @override
   void dispose() {
+    _onlineSub?.cancel();
+    _newOrdersSub?.cancel();
     _radarController.dispose();
     super.dispose();
   }
 
-  Future<void> _loadOnlineStatus() async {
-    final currentUser = FirebaseAuth.instance.currentUser;
-    if (currentUser != null) {
-      DocumentSnapshot doc = await FirebaseFirestore.instance
-          .collection('users')
-          .doc(currentUser.uid)
-          .get();
+  // Nghe realtime users/{uid}.isOnline: tab "Nhận đơn" (bản đồ) cũng bật/tắt được
+  // trạng thái này, nên Dashboard phải tự cập nhật theo thay vì chỉ đọc 1 lần.
+  StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _onlineSub;
 
-      if (doc.exists && mounted) {
-        setState(() {
-          _isOnline = (doc.data() as Map<String, dynamic>)['isOnline'] ?? false;
-          if (_isOnline) {
-            _radarController.repeat();
-          }
-        });
-      }
-    }
+  void _loadOnlineStatus() {
+    final currentUser = FirebaseAuth.instance.currentUser;
+    if (currentUser == null) return;
+    _onlineSub = FirebaseFirestore.instance
+        .collection('users')
+        .doc(currentUser.uid)
+        .snapshots()
+        .listen((doc) {
+      final online = doc.data()?['isOnline'] == true;
+      if (!mounted || online == _isOnline) return;
+      setState(() {
+        _isOnline = online;
+        if (_isOnline) {
+          _radarController.repeat();
+        } else {
+          _radarController.stop();
+          _radarController.reset();
+        }
+      });
+    }, onError: (_) {});
   }
 
   Future<void> _toggleOnlineStatus(bool value) async {
@@ -80,21 +103,69 @@ class _ProviderDashboardState extends State<ProviderDashboard> with SingleTicker
     }
   }
 
+  // Số đơn đang mời thợ này: qua backend (GET /api/jobs/pending), tải lại mỗi 20 giây.
+  // Không đọc thẳng Firestore vì rules không cho thợ đọc đơn chưa thuộc về mình.
+  StreamSubscription<List<Map<String, dynamic>>>? _newOrdersSub;
+
   void _listenToNewOrders() {
-    final currentUser = FirebaseAuth.instance.currentUser;
-    if (currentUser != null) {
-      FirebaseFirestore.instance
+    if (FirebaseAuth.instance.currentUser == null) return;
+    _newOrdersSub?.cancel();
+    _newOrdersSub = JobService().watchPendingJobs().listen((rows) {
+      if (mounted) setState(() => _newOrdersCount = rows.length);
+    }, onError: (Object e) {
+      // Lỗi mạng/máy chủ: giữ số cũ, lần tải sau sẽ thử lại.
+      debugPrint('Không tải được số đơn mới: $e');
+    });
+  }
+
+  Future<void> _loadStats() async {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null) return;
+
+    try {
+      final today = DateTime.now();
+      final startOfDay = DateTime(today.year, today.month, today.day);
+
+      final allCompleted = await FirebaseFirestore.instance
           .collection('jobs')
-          .where('status', isEqualTo: 'pending')
-          .snapshots()
-          .listen((snapshot) {
-        if (mounted) {
-          setState(() {
-            _newOrdersCount = snapshot.docs.length;
-          });
+          .where('technicianId', isEqualTo: uid)
+          .where('status', whereIn: JobStatus.closedValues)
+          .get();
+
+      double todayEarnings = 0;
+      int todayCount = 0;
+
+      for (final doc in allCompleted.docs) {
+        final data = doc.data();
+        final netEarning = data['technicianEarning'];
+        final price = netEarning != null
+            ? (netEarning as num).toDouble()
+            : (data['estimatedPrice'] ?? 0).toDouble();
+
+        final completedAt = data['completedAt'];
+        if (completedAt != null && completedAt is Timestamp) {
+          if (completedAt.toDate().isAfter(startOfDay)) {
+            todayEarnings += price;
+            todayCount++;
+          }
         }
-      });
+      }
+
+      if (mounted) {
+        setState(() {
+          _todayEarnings = todayEarnings;
+          _todayCompleted = todayCount;
+        });
+      }
+    } catch (e) {
+      debugPrint('_loadStats error: $e');
     }
+  }
+
+  String _fmt(double amount) {
+    if (amount >= 1000000) return '${(amount / 1000000).toStringAsFixed(1)}tr';
+    if (amount >= 1000) return '${(amount / 1000).toStringAsFixed(0)}k';
+    return amount.toStringAsFixed(0);
   }
 
   @override
@@ -110,6 +181,55 @@ class _ProviderDashboardState extends State<ProviderDashboard> with SingleTicker
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
+              // ── ĐÃ FIX OVERFLOW Ở THANH HEADER ──
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Xin chào, thợ ơi 👋',
+                      style: const TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w800,
+                        color: Color(0xFF1F2937),
+                      ),
+                      overflow: TextOverflow.ellipsis,
+                      maxLines: 1,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  _buildNotifButton(primaryColor),
+                  const SizedBox(width: 8),
+                  _buildWarrantyButton(primaryColor),
+                  const SizedBox(width: 8),
+                  GestureDetector(
+                    onTap: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(builder: (_) => const MyTierScreen()),
+                    ),
+                    child: Container(
+                      width: 44,
+                      height: 44,
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(14),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withOpacity(0.04),
+                            blurRadius: 12,
+                            offset: const Offset(0, 3),
+                          )
+                        ],
+                      ),
+                      child: const Icon(
+                        Icons.emoji_events_outlined,
+                        color: Color(0xFFF59E0B),
+                        size: 22,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 16),
               _buildStatusHeaderCard(primaryColor),
               const SizedBox(height: 40),
               _buildRadarSection(primaryColor),
@@ -124,7 +244,135 @@ class _ProviderDashboardState extends State<ProviderDashboard> with SingleTicker
     );
   }
 
-  // --- ĐÃ FIX CĂN LỀ: THÍCH ỨNG TRÊN MỌI MÀN HÌNH ---
+  Widget _buildWarrantyButton(Color primaryColor) {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    final availableStream = uid == null
+        ? null
+        : FirebaseFirestore.instance
+        .collection('warranty_tickets')
+        .where('candidateIds', arrayContains: uid)
+        .where('status', isEqualTo: 'assigned')
+        .snapshots();
+
+    return GestureDetector(
+      onTap: () => Navigator.push(
+        context,
+        MaterialPageRoute(builder: (_) => const WarrantyTicketsScreen()),
+      ),
+      child: Container(
+        width: 44,
+        height: 44,
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(14),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withOpacity(0.04),
+              blurRadius: 12,
+              offset: const Offset(0, 3),
+            )
+          ],
+        ),
+        child: Stack(
+          alignment: Alignment.center,
+          children: [
+            Icon(Icons.verified_user_outlined, color: primaryColor, size: 22),
+            if (availableStream != null)
+              StreamBuilder<QuerySnapshot>(
+                stream: availableStream,
+                builder: (ctx, snap) {
+                  final count = snap.data?.docs.length ?? 0;
+                  if (count == 0) return const SizedBox.shrink();
+                  return Positioned(
+                    right: 6,
+                    top: 6,
+                    child: Container(
+                      padding: const EdgeInsets.all(4),
+                      decoration: const BoxDecoration(
+                        color: Colors.red,
+                        shape: BoxShape.circle,
+                      ),
+                      constraints: const BoxConstraints(minWidth: 16, minHeight: 16),
+                      child: Text(
+                        '$count',
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 9,
+                          fontWeight: FontWeight.bold,
+                        ),
+                        textAlign: TextAlign.center,
+                      ),
+                    ),
+                  );
+                },
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildNotifButton(Color primaryColor) {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    final unreadStream = uid == null
+        ? null
+        : FirebaseFirestore.instance
+        .collection('notifications')
+        .doc(uid)
+        .collection('items')
+        .where('isRead', isEqualTo: false)
+        .snapshots();
+
+    return GestureDetector(
+      onTap: widget.onViewNotifications ??
+              () => Navigator.push(
+            context,
+            MaterialPageRoute(builder: (_) => const NotificationScreen()),
+          ),
+      child: Container(
+        width: 44,
+        height: 44,
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(14),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withOpacity(0.04),
+              blurRadius: 12,
+              offset: const Offset(0, 3),
+            )
+          ],
+        ),
+        child: Stack(
+          alignment: Alignment.center,
+          children: [
+            Icon(Icons.notifications_outlined, color: primaryColor, size: 24),
+            if (unreadStream != null)
+              StreamBuilder<QuerySnapshot>(
+                stream: unreadStream,
+                builder: (ctx, snap) {
+                  final count = snap.data?.docs.length ?? 0;
+                  if (count == 0) return const SizedBox.shrink();
+                  return Positioned(
+                    right: 6,
+                    top: 6,
+                    child: Container(
+                      width: 8,
+                      height: 8,
+                      decoration: const BoxDecoration(
+                        color: Colors.red,
+                        shape: BoxShape.circle,
+                      ),
+                    ),
+                  );
+                },
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildStatusHeaderCard(Color primaryColor) {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
@@ -132,13 +380,17 @@ class _ProviderDashboardState extends State<ProviderDashboard> with SingleTicker
         color: Colors.white,
         borderRadius: BorderRadius.circular(24),
         boxShadow: [
-          BoxShadow(color: Colors.black.withOpacity(0.04), blurRadius: 20, offset: const Offset(0, 4)),
+          BoxShadow(
+            color: Colors.black.withOpacity(0.04),
+            blurRadius: 20,
+            offset: const Offset(0, 4),
+          ),
         ],
       ),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          Expanded( // Bọc Expanded để chữ không bao giờ đẩy switch ra ngoài khung
+          Expanded(
             child: Row(
               children: [
                 Container(
@@ -154,12 +406,19 @@ class _ProviderDashboardState extends State<ProviderDashboard> with SingleTicker
                   ),
                 ),
                 const SizedBox(width: 12),
-                Expanded( // Bọc Expanded để text tự động xuống dòng nếu màn hình quá hẹp
+                Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      const Text('Trạng thái làm việc', style: TextStyle(color: Colors.grey, fontSize: 13, fontWeight: FontWeight.w500)),
+                      const Text(
+                        'Trạng thái làm việc',
+                        style: TextStyle(
+                          color: Colors.grey,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
                       const SizedBox(height: 4),
                       Text(
                         _isOnline ? 'Đang hoạt động' : 'Ngoại tuyến',
@@ -205,9 +464,21 @@ class _ProviderDashboardState extends State<ProviderDashboard> with SingleTicker
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
                   color: _isOnline ? primaryColor : Colors.grey.shade300,
-                  boxShadow: _isOnline ? [BoxShadow(color: primaryColor.withOpacity(0.4), blurRadius: 25, spreadRadius: 5)] : [],
+                  boxShadow: _isOnline
+                      ? [
+                    BoxShadow(
+                      color: primaryColor.withOpacity(0.4),
+                      blurRadius: 25,
+                      spreadRadius: 5,
+                    )
+                  ]
+                      : [],
                 ),
-                child: Icon(_isOnline ? Icons.wifi_tethering_rounded : Icons.wifi_off_rounded, color: Colors.white, size: 45),
+                child: Icon(
+                  _isOnline ? Icons.wifi_tethering_rounded : Icons.wifi_off_rounded,
+                  color: Colors.white,
+                  size: 45,
+                ),
               ),
             ],
           ),
@@ -255,9 +526,23 @@ class _ProviderDashboardState extends State<ProviderDashboard> with SingleTicker
   Widget _buildTodayStatsRow() {
     return Row(
       children: [
-        Expanded(child: _buildStatMiniCard('Thu nhập h.nay', '0đ', Icons.account_balance_wallet_rounded, Colors.green)),
+        Expanded(
+          child: _buildStatMiniCard(
+            'Thu nhập h.nay',
+            '${_fmt(_todayEarnings)}đ',
+            Icons.account_balance_wallet_rounded,
+            Colors.green,
+          ),
+        ),
         const SizedBox(width: 16),
-        Expanded(child: _buildStatMiniCard('Đã hoàn thành', '0', Icons.task_alt_rounded, Colors.blue)),
+        Expanded(
+          child: _buildStatMiniCard(
+            'Đã hoàn thành',
+            _todayCompleted.toString(),
+            Icons.task_alt_rounded,
+            Colors.blue,
+          ),
+        ),
       ],
     );
   }
@@ -269,23 +554,38 @@ class _ProviderDashboardState extends State<ProviderDashboard> with SingleTicker
         color: Colors.white,
         borderRadius: BorderRadius.circular(20),
         border: Border.all(color: color.shade50, width: 2),
-        boxShadow: [BoxShadow(color: Colors.black.withOpacity(0.02), blurRadius: 10, offset: const Offset(0, 2))],
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withOpacity(0.02),
+            blurRadius: 10,
+            offset: const Offset(0, 2),
+          )
+        ],
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min, // Chống vỡ trục dọc
+        mainAxisSize: MainAxisSize.min,
         children: [
           Icon(icon, color: color.shade500, size: 24),
           const SizedBox(height: 12),
-          Text(value, style: TextStyle(fontSize: 20, fontWeight: FontWeight.w900, color: color.shade800), maxLines: 1, overflow: TextOverflow.ellipsis),
+          // Số tiền lớn tự thu nhỏ thay vì bị cắt "1.250.0…" trên máy hẹp.
+          FitText(
+            value,
+            alignment: Alignment.centerLeft,
+            style: TextStyle(fontSize: 20, fontWeight: FontWeight.w900, color: color.shade800),
+          ),
           const SizedBox(height: 4),
-          Text(label, style: TextStyle(fontSize: 12, color: Colors.grey.shade600, fontWeight: FontWeight.w500), maxLines: 2, overflow: TextOverflow.ellipsis),
+          Text(
+            label,
+            style: TextStyle(fontSize: 12, color: Colors.grey.shade600, fontWeight: FontWeight.w500),
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+          ),
         ],
       ),
     );
   }
 
-  // --- ĐÃ FIX CARD CAM: LOẠI BỎ SIZEDBOX HEIGHT ĐỂ BUTTON TỰ ĐỘNG CO DÃN ---
   Widget _buildNewOrdersAlert() {
     return Container(
       width: double.infinity,
@@ -297,7 +597,13 @@ class _ProviderDashboardState extends State<ProviderDashboard> with SingleTicker
           end: Alignment.bottomRight,
         ),
         borderRadius: BorderRadius.circular(24),
-        boxShadow: [BoxShadow(color: Colors.orange.withOpacity(0.4), blurRadius: 15, offset: const Offset(0, 6))],
+        boxShadow: [
+          BoxShadow(
+            color: Colors.orange.withOpacity(0.4),
+            blurRadius: 15,
+            offset: const Offset(0, 6),
+          )
+        ],
       ),
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -311,12 +617,20 @@ class _ProviderDashboardState extends State<ProviderDashboard> with SingleTicker
                 child: const Icon(Icons.notifications_active_rounded, color: Colors.white, size: 28),
               ),
               const SizedBox(width: 16),
-              Expanded( // Giúp nội dung chữ rớt dòng thay vì đẩy ra ngoài
+              Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    const Text('TIN NÓNG!', style: TextStyle(color: Colors.white70, fontWeight: FontWeight.w900, fontSize: 12, letterSpacing: 1.2)),
+                    const Text(
+                      'TIN NÓNG!',
+                      style: TextStyle(
+                        color: Colors.white70,
+                        fontWeight: FontWeight.w900,
+                        fontSize: 12,
+                        letterSpacing: 1.2,
+                      ),
+                    ),
                     const SizedBox(height: 4),
                     Text(
                       'Có $_newOrdersCount đơn mới quanh bạn',
@@ -329,13 +643,12 @@ class _ProviderDashboardState extends State<ProviderDashboard> with SingleTicker
             ],
           ),
           const SizedBox(height: 16),
-          // Không dùng SizedBox height cố định nữa. Ta dùng minimumSize để button thông minh hơn.
           ElevatedButton(
             style: ElevatedButton.styleFrom(
               backgroundColor: Colors.white,
               foregroundColor: Colors.orange.shade800,
               padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 16),
-              minimumSize: const Size(double.infinity, 48), // Chỉ quy định độ cao tối thiểu
+              minimumSize: const Size(double.infinity, 48),
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(25)),
               elevation: 0,
             ),

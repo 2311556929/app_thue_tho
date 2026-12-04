@@ -1,5 +1,8 @@
+import 'dart:io';
+import '../../models/job_status.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import '../../utils/image_upload_helper.dart';
 
 class ProviderProfileService {
   final FirebaseFirestore _firestore = FirebaseFirestore.instance;
@@ -40,16 +43,14 @@ class ProviderProfileService {
   }
 
   // Cập nhật profile thợ
+  // [6B] Số điện thoại / tài khoản ngân hàng / CCCD không còn ghi vào users (ai đăng nhập cũng đọc được):
+  // số điện thoại → ContactService (user_private), CCCD → hồ sơ KYC (KycService), ngân hàng → user_private.
   Future<bool> updateProfile({
     String? name,
-    String? phone,
     String? avatar,
     List<String>? serviceTypes,
     String? bio,
     String? address,
-    String? idCard,
-    String? bankAccount,
-    String? bankName,
   }) async {
     try {
       final currentUser = _auth.currentUser;
@@ -58,14 +59,10 @@ class ProviderProfileService {
       Map<String, dynamic> updateData = {};
 
       if (name != null) updateData['name'] = name;
-      if (phone != null) updateData['phone'] = phone;
       if (avatar != null) updateData['avatar'] = avatar;
       if (serviceTypes != null) updateData['serviceTypes'] = serviceTypes;
       if (bio != null) updateData['bio'] = bio;
       if (address != null) updateData['address'] = address;
-      if (idCard != null) updateData['idCard'] = idCard;
-      if (bankAccount != null) updateData['bankAccount'] = bankAccount;
-      if (bankName != null) updateData['bankName'] = bankName;
 
       if (updateData.isNotEmpty) {
         updateData['updatedAt'] = FieldValue.serverTimestamp();
@@ -150,14 +147,20 @@ class ProviderProfileService {
       QuerySnapshot completedJobsQuery = await _firestore
           .collection('jobs')
           .where('technicianId', isEqualTo: currentUser.uid)
-          .where('status', isEqualTo: 'completed')
+          .where('status', whereIn: JobStatus.closedValues)
           .get();
 
       // Tính tổng thu nhập
+      // ĐÃ SỬA: ưu tiên 'technicianEarning' (đã trừ hoa hồng hệ thống,
+      // do backend ghi khi đơn hoàn thành) thay vì 'estimatedPrice' (giá
+      // GỐC, chưa trừ gì) — xem giải thích chi tiết ở wallet_screen.dart.
       double totalEarnings = 0.0;
       for (var doc in completedJobsQuery.docs) {
         final data = doc.data() as Map<String, dynamic>;
-        totalEarnings += (data['estimatedPrice'] ?? 0).toDouble();
+        final netEarning = data['technicianEarning'];
+        totalEarnings += netEarning != null
+            ? (netEarning as num).toDouble()
+            : (data['estimatedPrice'] ?? 0).toDouble();
       }
 
       // Lấy rating từ profile
@@ -249,10 +252,33 @@ class ProviderProfileService {
   }
 
   // Upload avatar
+  // ĐÃ SỬA: trước đây hàm này chỉ là STUB, luôn trả về 1 link
+  // pravatar.cc GIẢ bất kể ảnh người dùng chọn là gì — nghĩa là tính
+  // năng đổi ảnh đại diện của thợ chưa từng hoạt động thật. Giờ upload
+  // đúng file ảnh lên Firebase Storage (thư mục avatars/{uid}/...) và
+  // trả về download URL thật, đồng thời tự cập nhật field 'avatar' của
+  // user luôn cho gọn (nơi gọi không cần tự update lại).
   Future<String?> uploadAvatar(String localPath) async {
-    // TODO: Implement Firebase Storage upload
-    // For now, return placeholder
-    return 'https://i.pravatar.cc/150?img=${DateTime.now().millisecondsSinceEpoch % 70}';
+    try {
+      final currentUser = _auth.currentUser;
+      if (currentUser == null) return null;
+
+      final result = await ImageUploadHelper.upload(
+        file: File(localPath),
+        folder: 'avatars',
+        subId: currentUser.uid,
+      );
+
+      await _firestore.collection('users').doc(currentUser.uid).set(
+        {'avatar': result.url, 'updatedAt': FieldValue.serverTimestamp()},
+        SetOptions(merge: true),
+      );
+
+      return result.url;
+    } catch (e) {
+      print('Lỗi upload avatar: $e');
+      return null;
+    }
   }
 
   // Lấy reviews/ratings
@@ -270,33 +296,6 @@ class ProviderProfileService {
         .snapshots();
   }
 
-  // Tính toán rating mới khi có review
-  Future<void> updateRatingAfterReview(double newRating) async {
-    try {
-      final currentUser = _auth.currentUser;
-      if (currentUser == null) return;
-
-      DocumentSnapshot doc = await _firestore
-          .collection('users')
-          .doc(currentUser.uid)
-          .get();
-
-      final data = doc.data() as Map<String, dynamic>;
-      double currentRating = (data['rating'] ?? 0).toDouble();
-      int totalReviews = (data['totalReviews'] ?? 0);
-
-      // Tính rating mới
-      double updatedRating = ((currentRating * totalReviews) + newRating) / (totalReviews + 1);
-
-      await _firestore
-          .collection('users')
-          .doc(currentUser.uid)
-          .update({
-        'rating': updatedRating,
-        'totalReviews': totalReviews + 1,
-      });
-    } catch (e) {
-      print('Lỗi update rating: $e');
-    }
-  }
+  // Điểm đánh giá (rating) do SERVER tính lại từ đánh giá thật của khách sau mỗi đơn
+  // (backend technicianStats). App không tự ghi rating/completedJobs/totalEarnings — Rules đã khóa.
 }

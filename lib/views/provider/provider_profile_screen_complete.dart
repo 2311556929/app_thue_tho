@@ -2,13 +2,18 @@ import 'package:appthuetho/views/customer/customer_main_screen.dart';
 import 'package:appthuetho/views/provider/provider_profile_screen.dart'; // Tuỳ chỉnh đúng đường dẫn chứa ProviderProfileService của bạn
 import 'package:appthuetho/views/provider/wallet_screen.dart';
 import 'package:flutter/material.dart';
-import 'package:cloud_firestore/cloud_firestore.dart';
 import '../../services/location_service.dart';
+import '../../utils/technician_tier.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 
+import 'edit_provider_profile_screen.dart';
 import 'job_history_screen.dart';
 import 'faq_screen.dart';
 import 'my_tickets_screen.dart';
+import 'tier/my_tier_screen.dart';
+import 'warranty/warranty_tickets_screen.dart';
+import '../../utils/image_upload_helper.dart';
+import '../server_settings_screen.dart';
 // import 'wallet_screen.dart'; // Nếu bạn đã có file ví tiền thì import ở đây
 
 class ProviderProfileScreen extends StatefulWidget {
@@ -49,6 +54,7 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen> {
     final confirm = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
+        scrollable: true, // nội dung dài vẫn cuộn được trên màn hình thấp
         title: const Text('Đăng xuất', style: TextStyle(fontWeight: FontWeight.bold)),
         content: const Text('Bạn có chắc chắn muốn đăng xuất khỏi tài khoản thợ?'),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
@@ -137,8 +143,17 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen> {
               actions: [
                 IconButton(
                   icon: const Icon(Icons.edit_square, color: Colors.white),
-                  onPressed: () {
-                    // TODO: Navigate to edit profile
+                  onPressed: () async {
+                    // ĐÃ SỬA: trước đây chỉ là chú thích chờ làm, bấm vào không
+                    // làm gì. Giờ điều hướng sang màn chỉnh sửa hồ sơ
+                    // thật và tải lại dữ liệu khi quay về nếu có thay đổi.
+                    final updated = await Navigator.push<bool>(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => EditProviderProfileScreen(initialData: _profileData!),
+                      ),
+                    );
+                    if (updated == true) _loadProfileAndStats();
                   },
                 ),
                 const SizedBox(width: 8),
@@ -186,7 +201,13 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen> {
   // --- CARD THÔNG TIN CÁ NHÂN CHÍNH ---
   Widget _buildProfileHeaderCard() {
     final name = _profileData!['name'] ?? 'Thợ';
-    final avatar = _profileData!['avatar'] ?? 'https://i.pravatar.cc/150';
+    // ĐÃ SỬA: '?? placeholder' chỉ xử lý trường hợp null, nhưng field
+    // 'avatar' được khởi tạo là CHUỖI RỖNG '' lúc đăng ký (xem
+    // auth_controller.dart) — NetworkImage('') sẽ lỗi hiển thị. Giờ kiểm
+    // tra cả rỗng, và khi không có ảnh thật thì hiện icon người thay vì
+    // link ảnh giả pravatar.cc.
+    final avatarUrl = (_profileData!['avatar'] as String?)?.trim();
+    final hasAvatar = avatarUrl != null && avatarUrl.isNotEmpty;
     final serviceTypes = List<String>.from(_profileData!['serviceTypes'] ?? []);
     final rating = (_profileData!['rating'] ?? 0).toDouble();
 
@@ -215,8 +236,9 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen> {
             ),
             child: CircleAvatar(
               radius: 45,
-              backgroundImage: NetworkImage(avatar),
+              backgroundImage: hasAvatar ? smartImageProvider(avatarUrl) : null,
               backgroundColor: Colors.grey.shade200,
+              child: hasAvatar ? null : Icon(Icons.person, size: 45, color: Colors.grey.shade400),
             ),
           ),
           const SizedBox(height: 16),
@@ -289,8 +311,13 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen> {
   // --- DASHBOARD THỐNG KÊ ---
   Widget _buildStatsDashboard() {
     final totalJobs = _stats!['totalJobs'] ?? 0;
+    final completedJobs = _stats!['completedJobs'] ?? 0;
     final totalEarnings = (_stats!['totalEarnings'] ?? 0).toDouble();
     final acceptanceRate = (_stats!['acceptanceRate'] ?? 0).toDouble();
+    // ĐÃ SỬA: trước đây "Cấp bậc" luôn hiển thị cứng 'Bạc' bất kể thợ đã
+    // làm bao nhiêu đơn — giờ tính đúng theo số đơn hoàn thành, khớp với
+    // ngưỡng hạng thợ mà backend dùng để tính hoa hồng (commissionService.js).
+    final tierName = resolveTechnicianTier(completedJobs as int).name;
 
     return Column(
       children: [
@@ -306,7 +333,7 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen> {
           children: [
             Expanded(child: _buildDashboardCard('Tỉ lệ nhận đơn', '${acceptanceRate.toStringAsFixed(0)}%', Icons.pie_chart_outline, Colors.purple)),
             const SizedBox(width: 12),
-            Expanded(child: _buildDashboardCard('Cấp bậc', 'Bạc', Icons.military_tech_outlined, Colors.orange)),
+            Expanded(child: _buildDashboardCard('Cấp bậc', tierName, Icons.military_tech_outlined, Colors.orange)),
           ],
         ),
       ],
@@ -356,6 +383,19 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen> {
             title: 'Ví tiền', subtitle: 'Quản lý doanh thu & Rút tiền',
             onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const WalletScreen())),
           ),
+          // Chuyển từ Dashboard cũ (đã bỏ tab Dashboard của thợ).
+          _buildDivider(),
+          _buildGroupedMenuItem(
+            icon: Icons.workspace_premium_rounded, color: Colors.amber,
+            title: 'Hạng thợ', subtitle: 'Hạng hiện tại & quyền lợi',
+            onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const MyTierScreen())),
+          ),
+          _buildDivider(),
+          _buildGroupedMenuItem(
+            icon: Icons.verified_user_rounded, color: Colors.teal,
+            title: 'Yêu cầu bảo hành', subtitle: 'Khách báo lỗi sau sửa chữa',
+            onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const WarrantyTicketsScreen())),
+          ),
         ]),
         const SizedBox(height: 24),
 
@@ -377,6 +417,12 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen> {
             icon: Icons.swap_horiz_rounded, color: Colors.amber.shade600,
             title: 'Chuyển sang Khách hàng', subtitle: 'Trải nghiệm app với vai trò khách',
             onTap: () => Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const CustomerMainScreen())),
+          ),
+          _buildDivider(),
+          _buildGroupedMenuItem(
+            icon: Icons.dns_rounded, color: Colors.blueGrey,
+            title: 'Cài đặt máy chủ', subtitle: 'Địa chỉ backend (khắc phục lỗi kết nối)',
+            onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const ServerSettingsScreen())),
           ),
         ]),
         const SizedBox(height: 24),

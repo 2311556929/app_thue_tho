@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'chatbot_support_screen.dart'; // Điều chỉnh đường dẫn nếu cần
+import '../../config/app_config.dart';
 
 class FAQScreen extends StatefulWidget {
   const FAQScreen({super.key});
@@ -12,7 +13,8 @@ class _FAQScreenState extends State<FAQScreen> {
   final TextEditingController _searchController = TextEditingController();
   String _searchQuery = '';
 
-  final List<Map<String, String>> _faqs = const [
+  // Không dùng const: nội dung có biểu thức đọc cấu hình (AppConfig)
+  final List<Map<String, String>> _faqs = [
     {
       'category': 'Thanh toán',
       'question': 'Làm sao để rút tiền từ ví?',
@@ -71,8 +73,8 @@ class _FAQScreenState extends State<FAQScreen> {
       'question': 'Thời gian hỗ trợ của team là khi nào?',
       'answer': 'Team hỗ trợ làm việc:\n'
           '• Thứ 2 - Chủ nhật: 7:00 - 22:00\n'
-          '• Hotline: 1900 xxxx\n'
-          '• Email: support@appthuetho.vn\n'
+          '• Hotline: ${AppConfig.supportHotline.isEmpty ? 'đang cập nhật' : AppConfig.supportHotline}\n'
+          '• Email: ${AppConfig.supportEmail.isEmpty ? 'đang cập nhật' : AppConfig.supportEmail}\n'
           '• Chat trực tiếp trong app',
     },
   ];
@@ -191,9 +193,11 @@ class _FAQScreenState extends State<FAQScreen> {
                             child: Icon(_getCategoryIcon(entry.key), color: const Color(0xFF00AEEF), size: 20),
                           ),
                           const SizedBox(width: 12),
-                          Text(
-                            entry.key,
-                            style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.grey.shade800),
+                          Expanded(
+                            child: Text(
+                              entry.key,
+                              style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.grey.shade800),
+                            ),
                           ),
                         ],
                       ),

@@ -1,66 +1,47 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 
+import 'api_service.dart';
+
+// Chat khách ↔ thợ: TẠO PHÒNG và GỬI TIN đi qua backend (POST /api/chat/*) để server lọc số điện
+// thoại / Zalo / link / số tài khoản (Lớp 4 chống gian lận) và gửi thông báo cho người nhận.
+// Đọc tin realtime và đánh dấu đã đọc vẫn dùng Firestore (Rules cho phép thành viên phòng).
 class ChatService {
   final FirebaseFirestore _firestore = FirebaseFirestore.instance;
   final FirebaseAuth _auth = FirebaseAuth.instance;
+  final ApiService _api = ApiService();
 
-  // Tạo hoặc lấy chat room giữa customer và provider
-  Future<String> createOrGetChatRoom(String customerId, String providerId) async {
-    // Tạo chatRoomId unique bằng cách sắp xếp 2 IDs
-    List<String> ids = [customerId, providerId];
-    ids.sort();
-    String chatRoomId = ids.join('_');
-
-    final docRef = _firestore.collection('chatRooms').doc(chatRoomId);
-
-    // Sử dụng merge: true để tạo mới nếu chưa tồn tại, hoặc chỉ cập nhật các trường được chỉ định nếu đã tồn tại
-    await docRef.set({
-      'chatRoomId': chatRoomId,
-      'participants': [customerId, providerId],
-      'customerId': customerId,
-      'providerId': providerId,
-      'lastMessage': '',
-      'lastMessageTime': FieldValue.serverTimestamp(),
-      'createdAt': FieldValue.serverTimestamp(),
-    }, SetOptions(merge: true));
-
-    return chatRoomId;
+  Future<Map<String, String>> _authHeaders() async {
+    final idToken = await _auth.currentUser?.getIdToken();
+    return {
+      'Content-Type': 'application/json',
+      if (idToken != null) 'Authorization': 'Bearer $idToken',
+    };
   }
-  // Gửi tin nhắn
-  Future<void> sendMessage({
+
+  /// Tạo hoặc lấy phòng chat giữa khách và thợ (id = 2 uid sắp xếp, giữ nguyên lịch sử cũ).
+  Future<String> createOrGetChatRoom(String customerId, String providerId) async {
+    final me = _auth.currentUser?.uid;
+    final otherUserId = me == customerId ? providerId : customerId;
+    final res = await _api.postWithHeaders('chat/rooms', {'otherUserId': otherUserId}, headers: await _authHeaders());
+    return res['roomId'] as String;
+  }
+
+  /// Gửi tin nhắn. Server có thể CHE thông tin liên hệ trong [message]; kết quả trả về gồm
+  /// `message` (bản đã che), `filtered`, `flags` và `notice` (câu nhắc hiển thị cho người gửi, có thể null).
+  Future<Map<String, dynamic>> sendMessage({
     required String chatRoomId,
-    required String senderId,
-    required String receiverId,
     required String message,
     String? imageUrl,
   }) async {
-    try {
-      // Thêm message vào subcollection
-      await _firestore
-          .collection('chatRooms')
-          .doc(chatRoomId)
-          .collection('messages')
-          .add({
-        'senderId': senderId,
-        'receiverId': receiverId,
-        'message': message,
-        'imageUrl': imageUrl,
-        'timestamp': FieldValue.serverTimestamp(),
-        'isRead': false,
-      });
-
-      // Cập nhật lastMessage trong chatRoom
-      await _firestore.collection('chatRooms').doc(chatRoomId).update({
-        'lastMessage': message.isEmpty ? '📷 Hình ảnh' : message,
-        'lastMessageTime': FieldValue.serverTimestamp(),
-      });
-
-      // TODO: Gửi push notification cho receiver
-    } catch (e) {
-      print('Lỗi gửi tin nhắn: $e');
-      throw e;
-    }
+    return _api.postWithHeaders(
+      'chat/rooms/$chatRoomId/messages',
+      {
+        if (message.trim().isNotEmpty) 'text': message.trim(),
+        if (imageUrl != null) 'imageUrl': imageUrl,
+      },
+      headers: await _authHeaders(),
+    );
   }
 
   // Stream messages realtime
@@ -134,28 +115,6 @@ class ChatService {
     } catch (e) {
       print('Lỗi lấy user info: $e');
       return null;
-    }
-  }
-
-  // Xóa chat room
-  Future<void> deleteChatRoom(String chatRoomId) async {
-    try {
-      // Xóa tất cả messages
-      QuerySnapshot messages = await _firestore
-          .collection('chatRooms')
-          .doc(chatRoomId)
-          .collection('messages')
-          .get();
-
-      for (var doc in messages.docs) {
-        await doc.reference.delete();
-      }
-
-      // Xóa chat room
-      await _firestore.collection('chatRooms').doc(chatRoomId).delete();
-    } catch (e) {
-      print('Lỗi xóa chat: $e');
-      throw e;
     }
   }
 }

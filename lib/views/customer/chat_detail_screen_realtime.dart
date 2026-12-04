@@ -3,20 +3,19 @@
 import 'dart:io';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
-import 'package:firebase_storage/firebase_storage.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
-import 'package:url_launcher/url_launcher.dart';
 import '../../services/chat_service.dart';
-import '../../services/notification_service.dart';
+import '../../services/contact_service.dart';
+import '../../services/api_service.dart';
+import '../../utils/image_upload_helper.dart';
 
 class ChatDetailScreen extends StatefulWidget {
   final String chatRoomId;
   final String otherUserId;
   final String otherUserName;
   final String otherUserAvatar;
-  final String? otherUserPhone;
   final String? jobId;
 
   const ChatDetailScreen({
@@ -25,7 +24,6 @@ class ChatDetailScreen extends StatefulWidget {
     required this.otherUserId,
     required this.otherUserName,
     required this.otherUserAvatar,
-    this.otherUserPhone,
     this.jobId,
   });
 
@@ -37,6 +35,7 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
   final _msgCtrl = TextEditingController();
   final _scroll = ScrollController();
   final _chatSvc = ChatService();
+  final _contactSvc = ContactService();
   final _picker = ImagePicker();
 
   // ✅ KEY FIX: lấy UID ngay lúc khởi tạo, không nullable sau đó
@@ -114,24 +113,16 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
     if (text.isEmpty || _myUid.isEmpty) return;
     setState(() => _sending = true);
     try {
-      await _chatSvc.sendMessage(
-        chatRoomId: widget.chatRoomId,
-        senderId: _myUid,
-        receiverId: widget.otherUserId,
-        message: text,
-      );
+      // Server lọc thông tin liên hệ và tự gửi thông báo cho người nhận.
+      final res = await _chatSvc.sendMessage(chatRoomId: widget.chatRoomId, message: text);
       _msgCtrl.clear();
       _scrollToBottom();
-      // Thông báo cho người kia
-      NotificationService.saveAndShow(
-        userId: widget.otherUserId,
-        title: '💬 Tin nhắn mới',
-        body: text.length > 50 ? '${text.substring(0, 50)}...' : text,
-        type: 'chat',
-        jobId: widget.jobId ?? '',
-      );
+      final notice = res['notice'];
+      if (notice is String && notice.isNotEmpty) _snack(notice);
+    } on ApiException catch (e) {
+      _snack(e.message);
     } catch (e) {
-      _snack('Không thể gửi: $e');
+      _snack('Không thể gửi tin nhắn, vui lòng thử lại');
     } finally {
       if (mounted) setState(() => _sending = false);
     }
@@ -143,25 +134,16 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
     if (f == null || _myUid.isEmpty) return;
     setState(() => _uploading = true);
     try {
-      final ref = FirebaseStorage.instance
-          .ref('chat_images/${widget.chatRoomId}_${DateTime.now().millisecondsSinceEpoch}.jpg');
-      await ref.putFile(File(f.path));
-      final url = await ref.getDownloadURL();
-      await _chatSvc.sendMessage(
-        chatRoomId: widget.chatRoomId,
-        senderId: _myUid,
-        receiverId: widget.otherUserId,
-        message: '',
-        imageUrl: url,
+      final result = await ImageUploadHelper.upload(
+        file: File(f.path),
+        folder: 'chat_images',
+        subId: widget.chatRoomId,
       );
+      final url = result.url;
+      await _chatSvc.sendMessage(chatRoomId: widget.chatRoomId, message: '', imageUrl: url);
       _scrollToBottom();
-      NotificationService.saveAndShow(
-        userId: widget.otherUserId,
-        title: '📷 Đã gửi một ảnh',
-        body: widget.otherUserName,
-        type: 'chat',
-        jobId: widget.jobId ?? '',
-      );
+    } on ApiException catch (e) {
+      _snack(e.message);
     } catch (e) {
       _snack('Tải ảnh lỗi: $e');
     } finally {
@@ -169,13 +151,22 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
     }
   }
 
+  // [6B] Số của bên kia không còn đọc thẳng từ Firestore: hỏi server, server chỉ trả số khi hai bên đang có
+  // đơn với nhau (từ lúc thợ nhận đơn tới khi hoàn thành) và ghi lại lần xem.
+  bool _calling = false;
   Future<void> _call() async {
-    final phone = widget.otherUserPhone;
-    if (phone == null || phone.isEmpty) {
-      _snack('Không có số điện thoại');
-      return;
+    if (_calling) return;
+    setState(() => _calling = true);
+    try {
+      final jobId = widget.jobId;
+      if (jobId != null && jobId.isNotEmpty) {
+        await _contactSvc.callForJob(context, jobId);
+      } else {
+        await _contactSvc.callForChatRoom(context, widget.chatRoomId);
+      }
+    } finally {
+      if (mounted) setState(() => _calling = false);
     }
-    await launchUrl(Uri(scheme: 'tel', path: phone));
   }
 
   void _snack(String msg) {
@@ -200,7 +191,7 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
           ),
           body: Center(
             child: InteractiveViewer(
-              child: Image.network(url, fit: BoxFit.contain),
+              child: Image(image: smartImageProvider(url), fit: BoxFit.contain),
             ),
           ),
         ),
@@ -311,7 +302,7 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
                 radius: 19,
                 backgroundColor: Colors.white24,
                 backgroundImage: widget.otherUserAvatar.isNotEmpty
-                    ? NetworkImage(widget.otherUserAvatar)
+                    ? smartImageProvider(widget.otherUserAvatar)
                     : null,
                 child: widget.otherUserAvatar.isEmpty
                     ? Text(
@@ -370,11 +361,11 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
         ],
       ),
       actions: [
-        if (widget.otherUserPhone?.isNotEmpty == true)
-          IconButton(
-            icon: const Icon(Icons.call_rounded),
-            onPressed: _call,
-          ),
+        IconButton(
+          icon: const Icon(Icons.call_rounded),
+          tooltip: 'Gọi (khi hai bên đang có đơn)',
+          onPressed: _calling ? null : _call,
+        ),
       ],
     );
   }
@@ -459,7 +450,7 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
               radius: 13,
               backgroundColor: const Color(0xFF00AEEF).withOpacity(0.15),
               backgroundImage: widget.otherUserAvatar.isNotEmpty
-                  ? NetworkImage(widget.otherUserAvatar)
+                  ? smartImageProvider(widget.otherUserAvatar)
                   : null,
               child: widget.otherUserAvatar.isEmpty
                   ? Text(
@@ -521,8 +512,8 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
                         onTap: () => _showImageFull(imageUrl),
                         child: ClipRRect(
                           borderRadius: BorderRadius.circular(15),
-                          child: Image.network(
-                            imageUrl,
+                          child: Image(
+                            image: smartImageProvider(imageUrl),
                             width: 220,
                             fit: BoxFit.cover,
                             loadingBuilder: (_, child, progress) =>
